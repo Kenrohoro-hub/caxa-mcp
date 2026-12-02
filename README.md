@@ -53,6 +53,8 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
+> 设计提案（尚未实现）：[通过官方 CRX 让 Agent 生成、修改和核对 EXB 工程图](docs/crx-agent-design.md)。以下架构图仍描述当前 DXF 方案。
+
 ```mermaid
 graph TD
     AI[大模型客户端 / AI Agent<br>Claude Desktop / Cursor / Antigravity]
