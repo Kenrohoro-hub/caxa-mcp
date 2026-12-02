@@ -1,0 +1,150 @@
+#include "StdAfx.h"
+#include <sddl.h>
+#include "crxdocman.h"
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#pragma comment(lib, "advapi32.lib")
+
+std::string run_circle_probe(const std::string& key);
+namespace {
+const wchar_t* kClass = L"CaxaMcpProbe.Dispatch.1";
+const UINT kRun = WM_APP + 1;
+const std::string zero(32, '0');
+HWND window = nullptr;
+HANDLE pipe = INVALID_HANDLE_VALUE, stopping = nullptr;
+std::thread worker;
+std::mutex guard;
+std::string activeId, receipt;
+enum class Phase { none, queued, running, final };
+Phase phase = Phase::none;
+UINT_PTR generation = 0;
+unsigned pendingCallbacks = 0;
+
+std::string field(const char* state) {return std::string("\"state\":\"") + state + "\"";}
+std::string wrap(const std::string& key, const std::string& body) {
+    return "{\"protocol\":1,\"pid\":" + std::to_string(GetCurrentProcessId()) + ",\"request_id\":\"" + key + "\"," + body + "}";
+}
+std::string dispatch(const std::string& msg) {
+    // Pilot JSON wire format has exactly two strings; no paths, code, or escaped/user text.
+    auto split = msg.find("\",\"");
+    if (msg.compare(0,2,"[\"") || split == std::string::npos || msg.size() != split + 37 || msg.compare(msg.size()-2,2,"\"]"))
+        return wrap(zero, field("bad_request"));
+    auto op = msg.substr(2,split-2), key = msg.substr(split+3,32);
+    if (key.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos))) return wrap(zero, field("bad_request"));
+    std::lock_guard<std::mutex> lock(guard);
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"test_circle_roundtrip\"],\"plugin_version\":\"0.1\"");
+    if (key == zero || (op != "status" && op != "probe" && op != "cancel_queued")) return wrap(key,field("bad_request"));
+    if (activeId == key) {
+        if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
+        return wrap(key,phase == Phase::final ? receipt : field(phase == Phase::queued ? "queued" : "running"));
+    }
+    if (op != "probe") return wrap(key, field("unknown_request"));
+    if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_probe_busy\"");
+    activeId = key; receipt.clear(); phase = Phase::queued;
+    if (!PostMessageW(window,kRun,++generation,0)) {phase = Phase::final; receipt = field("not_started"); return wrap(key,receipt);}
+    return wrap(key,field("queued"));
+}
+void execute_job(void* cookie) {
+    const auto stamp = reinterpret_cast<UINT_PTR>(cookie); std::string key;
+    {std::lock_guard<std::mutex> lock(guard);
+        if (stamp != generation || phase != Phase::queued) {--pendingCallbacks; return;}
+        phase=Phase::running; key=activeId;
+    }
+    auto result=run_circle_probe(key);
+    {std::lock_guard<std::mutex> lock(guard); receipt=result; phase=Phase::final; --pendingCallbacks;}
+}
+LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM stamp, LPARAM arg) {
+    if (msg != kRun) return DefWindowProcW(hwnd,msg,stamp,arg);
+    {std::lock_guard<std::mutex> lock(guard); if (stamp != generation || phase != Phase::queued || pendingCallbacks) return 0; ++pendingCallbacks;}
+    try {
+        auto dm=crxDocManager;
+        if (!dm) throw 0;
+        if (dm->isApplicationContext()) execute_job(reinterpret_cast<void*>(stamp));
+        else dm->executeInApplicationContext(execute_job,reinterpret_cast<void*>(stamp));
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(guard); if (pendingCallbacks) --pendingCallbacks;
+        if (stamp == generation && phase == Phase::queued) {receipt=field("not_started"); phase=Phase::final;}
+    }
+    return 0;
+}
+HANDLE create_pipe() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return INVALID_HANDLE_VALUE;
+    DWORD bytes = 0; GetTokenInformation(token,TokenGroups,nullptr,0,&bytes);
+    std::vector<BYTE> data(bytes);
+    bool ok = bytes && GetTokenInformation(token,TokenGroups,data.data(),bytes,&bytes);
+    CloseHandle(token); if (!ok) return INVALID_HANDLE_VALUE;
+    LPWSTR sid = nullptr; auto groups = reinterpret_cast<TOKEN_GROUPS*>(data.data());
+    for (DWORD i=0;i<groups->GroupCount;i++) if ((groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) {
+        if (!ConvertSidToStringSidW(groups->Groups[i].Sid,&sid)) return INVALID_HANDLE_VALUE;
+        break;
+    }
+    if (!sid) return INVALID_HANDLE_VALUE;
+    std::wstring dacl = std::wstring(L"D:P(A;;0x00100083;;;") + sid + L")"; LocalFree(sid);
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(),SDDL_REVISION_1,&sd,nullptr)) return INVALID_HANDLE_VALUE;
+    SECURITY_ATTRIBUTES sa = {sizeof(sa),sd,FALSE};
+    auto name = std::wstring(L"\\\\.\\pipe\\caxa-mcp-crx-v1-") + std::to_wstring(GetCurrentProcessId());
+    HANDLE h = CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,1,16384,256,100,&sa);
+    LocalFree(sd); return h;
+}
+void serve() {
+    bool connected = false, answered = false; ULONGLONG since = 0;
+    while (WaitForSingleObject(stopping,10) == WAIT_TIMEOUT) {
+        if (!connected) {
+            BOOL got = ConnectNamedPipe(pipe,nullptr); auto e = got ? ERROR_SUCCESS : GetLastError();
+            if (!got && e != ERROR_PIPE_CONNECTED) { if (e == ERROR_NO_DATA) DisconnectNamedPipe(pipe); continue; }
+            connected = true; answered = false; since = GetTickCount64();
+        }
+        DWORD available=0;
+        if (!PeekNamedPipe(pipe,nullptr,0,nullptr,&available,nullptr) || GetTickCount64()-since > 1800 || available > 128) {
+            DisconnectNamedPipe(pipe); connected = false; continue;
+        }
+        if (available && !answered) {
+            char buf[128]; DWORD nr=0, nw=0;
+            if (ReadFile(pipe,buf,sizeof(buf),&nr,nullptr)) {
+                auto reply = dispatch(std::string(buf,nr));
+                if (WriteFile(pipe,reply.data(),static_cast<DWORD>(reply.size()),&nw,nullptr) && nw == reply.size()) {answered = true; continue;}
+            }
+            DisconnectNamedPipe(pipe); connected = false;
+        }
+    }
+}
+void stop() {
+    if (stopping) SetEvent(stopping);
+    if (worker.joinable()) worker.join();   // pipe uses NOWAIT; worker never waits for the UI thread
+    if (pipe != INVALID_HANDLE_VALUE) {CloseHandle(pipe); pipe=INVALID_HANDLE_VALUE;}
+    if (stopping) {CloseHandle(stopping); stopping=nullptr;}
+    if (window) {DestroyWindow(window); window=nullptr;}
+    UnregisterClassW(kClass,_hdllInstance);
+}
+bool start() {
+    WNDCLASSW wc = {}; wc.hInstance=_hdllInstance; wc.lpszClassName=kClass; wc.lpfnWndProc=process;
+    if (!RegisterClassW(&wc)) return false;
+    window=CreateWindowExW(0,kClass,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,_hdllInstance,nullptr);
+    if (!window) return false;
+    stopping=CreateEventW(nullptr,TRUE,FALSE,nullptr); pipe=create_pipe();
+    if (!stopping || pipe==INVALID_HANDLE_VALUE) return false;
+    worker=std::thread(serve); return true;
+}
+}
+class ProbeApp : public AcRxArxApp {
+public:
+    AcRx::AppRetCode On_kInitAppMsg(void* p) override {
+        auto rc = AcRxArxApp::On_kInitAppMsg(p);
+        if (rc != AcRx::kRetOK) return rc;
+        try {if (start()) return rc;} catch (...) {}
+        stop(); AcRxArxApp::On_kUnloadAppMsg(p); return AcRx::kRetError;
+    }
+    AcRx::AppRetCode On_kUnloadAppMsg(void* p) override {
+        {std::lock_guard<std::mutex> lock(guard); if (phase == Phase::running || pendingCallbacks) return AcRx::kRetError;}
+        stop(); return AcRxArxApp::On_kUnloadAppMsg(p);
+    }
+    void RegisterServerComponents() override {}
+};
+IMPLEMENT_ARX_ENTRYPOINT(ProbeApp)
