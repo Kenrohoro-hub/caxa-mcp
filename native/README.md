@@ -8,9 +8,9 @@
 
 ## 构建和加载（目标机流程，尚待实机验证）
 
-1. 需要 CAXA 2020 x64、安装目录内的 `CRX/Inc`、`CRX/Lib` 及官方 Hello1 示例。示例使用微软 v140 x64 C++ 工具集、动态 MFC 和 Windows SDK；只有运行库不能编译。脚本不下载或安装工具。
-2. 使用 PowerShell 7，在项目目录执行 `./native/build.ps1 -CheckOnly` 检查入口，再执行 `./native/build.ps1`。自定义安装可传 `-CaxaRoot`、`-MsBuildPath`；需选择特定 SDK 时传 `-WindowsSdkVersion`。构建输出位于 `build/native/CaxaNativeProbe.crx`；没有成功产物不要尝试加载。
-3. 用目标版 CAXA 支持的应用插件加载入口选择上述 `.crx`，在空闲、无阻塞弹窗的交互桌面上核对状态。测试不改 CAXA 安装目录、系统启动项或其他 MCP 配置。
+1. 此测试目标是 **CAXA 电子图板 2020 x64 的 VC10 构建**。在该安装上，`Bin64/CDRAFT_M.exe` 和 `CRX/ObjectCRX_Samples/bin/Hello1.crx` 都导入 `mfc100u.dll` 和 `MSVCR100.dll`；Hello1 是动态 MFC 扩展。[微软对 MFC 扩展的要求](https://learn.microsoft.com/cpp/build/extension-dlls)是宿主与扩展使用同版 MFC。SDK 里也有 v120/v140 工程，但不因此把本项目改用其他 MFC 版本。本结论不外推至其他 CAXA 发行版。
+2. 构建机需要 **Visual C++ 2010 (v100) x64 编译器、MFC 10 的头文件和 x64 库、配套 Windows SDK（7.x 布局）及 C++ 的 MSBuild 项目文件**，并能读取同一版本的 `CRX/Inc`、`CRX/Lib` 和 `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1`。运行库或单独一个 `MSBuild.exe` 不够。在项目根用 PowerShell 7 执行 `./native/build.ps1 -CheckOnly`，通过后执行 `./native/build.ps1`；可用 `-CaxaRoot`、`-MsBuildPath` 指定已有工具的位置。`MSB4019` 且报缺 `Microsoft.Cpp.Default.props` 时先检查 VC10 的 C++ 工程支持，不要自行下载单个 props 文件。脚本不安装软件，预检通过也不等于编译成功。
+3. 可在已有上述环境的另一台 Windows 构建机上编译，不必在绘图电脑安装旧版 IDE。也可在 VS2010 开发者命令提示符中从项目根执行 `MSBuild.exe native\NativeProbe.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 "/p:CaxaCrxSdk=<CAXA安装目录>\CRX"`（先替换占位符）。只在成功构建后，将该次生成的 `build/native/CaxaNativeProbe.crx` 带回目标机。在空闲的 CAXA 中通过**模块管理器**（本安装的 `CX_modmanager` 命令）选择它，再检查握手。不要选官方 `Hello1.crx` 代替本项目插件。此步骤不改安装目录、启动项或其他 MCP 配置。
 4. 把项目根的 `run-native.cmd` 作为独立的本地 stdio 入口（Windows 启动器如需要，可用 `cmd.exe /d /c` 启动带引号的完整 `.cmd` 路径）。已有 DXF 服务仍用原入口。原生入口只公开下列两个工具；尚未接通前不建议替换原服务。
 
 ## 一次端到端测试

@@ -1,32 +1,33 @@
 #Requires -Version 7
 [CmdletBinding()]
-param([string]$CaxaRoot, [string]$MsBuildPath, [string]$WindowsSdkVersion, [switch]$CheckOnly)
+param([string]$CaxaRoot, [string]$MsBuildPath, [switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 if (!$CaxaRoot) {
     $CaxaRoot = if ($env:CAXA_PATH) { Split-Path (Split-Path $env:CAXA_PATH -Parent) -Parent } else { Join-Path $env:ProgramFiles 'CAXA/CAXA CAD/2020' }
 }
 $sdk=Join-Path $CaxaRoot 'CRX'
-foreach ($item in @('Inc/crxEntryPoint.h','Inc/dbents.h','Lib/CrxDb.lib','ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/Hello1.cpp','ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/StdAfx.h')) {
+foreach ($item in 'Inc/crxEntryPoint.h','Inc/dbents.h','Lib/CrxDb.lib','ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/Hello1100.vcxproj','ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/Hello1.cpp','ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/StdAfx.h') {
     if (!(Test-Path -LiteralPath (Join-Path $sdk $item) -PathType Leaf)) {throw "CAXA SDK prerequisite not found: $item"}
 }
-Write-Host 'CAXA SDK and x64 host sample: found.'
+Write-Host 'CAXA SDK and official VC10 example: found.'
 if (!$MsBuildPath) {
-    $finder=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    if (Test-Path -LiteralPath $finder -PathType Leaf) {
-        $MsBuildPath=@(& $finder -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe') | Select-Object -First 1
-    }
-    if (!$MsBuildPath) {$MsBuildPath=(Get-Command MSBuild.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source}
-    if (!$MsBuildPath) {
-        $legacy=Join-Path ${env:ProgramFiles(x86)} 'MSBuild/14.0/Bin/MSBuild.exe'
-        if (Test-Path -LiteralPath $legacy -PathType Leaf) {$MsBuildPath=$legacy}
+    # The VS2010 sample uses MSBuild ToolsVersion 4.0; the .NET copy can exist without C++ targets.
+    $MsBuildPath=Join-Path $env:windir 'Microsoft.NET/Framework/v4.0.30319/MSBuild.exe'
+    if (!(Test-Path -LiteralPath $MsBuildPath -PathType Leaf)) {
+        $MsBuildPath=(Get-Command MSBuild.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     }
 }
 if (!$MsBuildPath -or !(Test-Path -LiteralPath $MsBuildPath -PathType Leaf)) {
-    Write-Error 'MSBuild not found. Build requires the MSVC v140 x64 toolset, matching MFC headers/libraries and a Windows SDK. Nothing was installed.' -ErrorAction Continue
+    Write-Error 'MSBuild not found. This probe needs VC10 x64 C++, MFC 10 development files and a compatible Windows SDK. Nothing was installed.' -ErrorAction Continue
     exit 2
 }
-$argsList=@((Join-Path $PSScriptRoot 'NativeProbe.vcxproj'), '/nologo', '/v:minimal', '/p:Configuration=Release','/p:Platform=x64', "/p:CaxaCrxSdk=$sdk")
-if ($WindowsSdkVersion) {$argsList+="/p:WindowsTargetPlatformVersion=$WindowsSdkVersion"}
+Write-Host "MSBuild: $MsBuildPath"
+$argsList=@((Join-Path $PSScriptRoot 'NativeProbe.vcxproj'),'/nologo','/v:minimal','/p:Configuration=Release','/p:Platform=x64',"/p:CaxaCrxSdk=$sdk")
 $argsList+= if ($CheckOnly) {'/t:ProbeToolchain'} else {'/t:Build'}
 & $MsBuildPath @argsList
-exit $LASTEXITCODE
+$rc=$LASTEXITCODE
+if ($CheckOnly -and $rc) {
+    Write-Error 'C++ preflight failed. MSBuild alone or a runtime-only package is insufficient; see the first build error above. Nothing was installed.' -ErrorAction Continue
+    exit 2
+}
+exit $rc

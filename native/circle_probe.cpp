@@ -13,17 +13,19 @@
 
 namespace {
 void ok(CDraft::ErrorStatus code, const char* stage) {
-    if (code != CDraft::eOk) throw std::runtime_error(std::string(stage) + "_" + std::to_string(static_cast<int>(code)));
+    if (code == CDraft::eOk) return;
+    std::ostringstream message; message.imbue(std::locale::classic()); message << stage << '_' << static_cast<int>(code);
+    throw std::runtime_error(message.str());
 }
 struct Close { template<class T> void operator()(T* obj) const { if (obj) obj->close(); } };
-template<class T> using Open = std::unique_ptr<T, Close>;
-Open<CRxDbBlockTableRecord> model(CRxDbDatabase& db, CRxDb::OpenMode mode) {
+typedef std::unique_ptr<CRxDbBlockTableRecord, Close> OpenRecord;
+OpenRecord model(CRxDbDatabase& db, CRxDb::OpenMode mode) {
     CRxDbBlockTable* rawTable = nullptr;
     ok(db.getSymbolTable(rawTable, CRxDb::kForRead), "block_table");
-    Open<CRxDbBlockTable> table(rawTable);
+    std::unique_ptr<CRxDbBlockTable, Close> table(rawTable);
     CRxDbBlockTableRecord* record = nullptr;
     ok(table->getAt(ACDB_MODEL_SPACE, record, mode), "model_space");
-    return Open<CRxDbBlockTableRecord>(record);
+    return OpenRecord(record);
 }
 void add_circle(CRxDbDatabase& db) {
     auto block = model(db, CRxDb::kForWrite);
@@ -41,7 +43,7 @@ std::string read_circle(CRxDbDatabase& db) {
     for (; !it->done(); it->step()) {
         CRxDbEntity* entity = nullptr;
         ok(it->getEntity(entity, CRxDb::kForRead), "read_entity");
-        Open<CRxDbEntity> hold(entity);
+        std::unique_ptr<CRxDbEntity, Close> hold(entity);
         auto c = CRxDbCircle::cast(entity);
         if (!c) continue;
         ++count;
@@ -55,7 +57,8 @@ std::string read_circle(CRxDbDatabase& db) {
 }
 std::string quoted(const std::wstring& s) {
     std::ostringstream out; out << '"' << std::hex << std::setfill('0');
-    for (wchar_t c : s) {
+    for (std::wstring::const_iterator i = s.begin(); i != s.end(); ++i) {
+        wchar_t c = *i;
         if (c < 32 || c > 126) out << "\\u" << std::setw(4) << static_cast<unsigned>(c);
         else {if (c == '"' || c == '\\') out << '\\'; out << static_cast<char>(c);}
     }
@@ -90,7 +93,7 @@ std::string run_circle_probe(const std::string& key) {
         if (!doc || !doc->fileName() || _wcsicmp(doc->fileName(),file.c_str()) != 0 || !doc->database())
             throw std::runtime_error("reopened_document_not_confirmed");
         ok(dm->lockDocument(doc, CRxAp::kRead), "lock_for_read");
-        Unlock unlock{doc}; after = read_circle(*doc->database()); state = "verified";
+        Unlock unlock = {doc}; after = read_circle(*doc->database()); state = "verified";
     } catch (const std::runtime_error& e) {state = "failed"; reason = e.what();}
       catch (...) {state = "failed"; reason = "host_exception";}
     if (ownFolder && !saved) RemoveDirectoryW(folder.c_str()); // only succeeds if empty

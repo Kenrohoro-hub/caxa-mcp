@@ -1,12 +1,15 @@
 #include "StdAfx.h"
 #include <sddl.h>
 #include "crxdocman.h"
-#include <memory>
-#include <mutex>
+#include <concrt.h>
+#include <cstdlib>
+#include <process.h>
 #include <string>
-#include <thread>
 #include <vector>
 #pragma comment(lib, "advapi32.lib")
+#if !defined(_M_X64) || _MSC_VER != 1600 || _MFC_VER != 0x0A00
+#error This CAXA 2020 probe requires VC10 x64 and MFC 10.
+#endif
 
 std::string run_circle_probe(const std::string& key);
 namespace {
@@ -15,17 +18,18 @@ const UINT kRun = WM_APP + 1;
 const std::string zero(32, '0');
 HWND window = nullptr;
 HANDLE pipe = INVALID_HANDLE_VALUE, stopping = nullptr;
-std::thread worker;
-std::mutex guard;
+HANDLE worker = nullptr;
+Concurrency::critical_section guard;
 std::string activeId, receipt;
-enum class Phase { none, queued, running, final };
-Phase phase = Phase::none;
+struct Phase { enum Value { none, queued, running, final }; };
+Phase::Value phase = Phase::none;
 UINT_PTR generation = 0;
 unsigned pendingCallbacks = 0;
 
 std::string field(const char* state) {return std::string("\"state\":\"") + state + "\"";}
 std::string wrap(const std::string& key, const std::string& body) {
-    return "{\"protocol\":1,\"pid\":" + std::to_string(GetCurrentProcessId()) + ",\"request_id\":\"" + key + "\"," + body + "}";
+    char pid[11]; _ultoa_s(GetCurrentProcessId(), pid, _countof(pid), 10);
+    return "{\"protocol\":1,\"pid\":" + std::string(pid) + ",\"request_id\":\"" + key + "\"," + body + "}";
 }
 std::string dispatch(const std::string& msg) {
     // Pilot JSON wire format has exactly two strings; no paths, code, or escaped/user text.
@@ -35,7 +39,7 @@ std::string dispatch(const std::string& msg) {
     auto op = msg.substr(2,split-2), key = msg.substr(split+3,32);
     if (key.find_first_not_of("0123456789abcdef") != std::string::npos ||
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos))) return wrap(zero, field("bad_request"));
-    std::lock_guard<std::mutex> lock(guard);
+    Concurrency::critical_section::scoped_lock lock(guard);
     if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"test_circle_roundtrip\"],\"plugin_version\":\"0.1\"");
     if (key == zero || (op != "status" && op != "probe" && op != "cancel_queued")) return wrap(key,field("bad_request"));
     if (activeId == key) {
@@ -50,23 +54,23 @@ std::string dispatch(const std::string& msg) {
 }
 void execute_job(void* cookie) {
     const auto stamp = reinterpret_cast<UINT_PTR>(cookie); std::string key;
-    {std::lock_guard<std::mutex> lock(guard);
+    {Concurrency::critical_section::scoped_lock lock(guard);
         if (stamp != generation || phase != Phase::queued) {--pendingCallbacks; return;}
         phase=Phase::running; key=activeId;
     }
     auto result=run_circle_probe(key);
-    {std::lock_guard<std::mutex> lock(guard); receipt=result; phase=Phase::final; --pendingCallbacks;}
+    {Concurrency::critical_section::scoped_lock lock(guard); receipt=result; phase=Phase::final; --pendingCallbacks;}
 }
 LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM stamp, LPARAM arg) {
     if (msg != kRun) return DefWindowProcW(hwnd,msg,stamp,arg);
-    {std::lock_guard<std::mutex> lock(guard); if (stamp != generation || phase != Phase::queued || pendingCallbacks) return 0; ++pendingCallbacks;}
+    {Concurrency::critical_section::scoped_lock lock(guard); if (stamp != generation || phase != Phase::queued || pendingCallbacks) return 0; ++pendingCallbacks;}
     try {
         auto dm=crxDocManager;
         if (!dm) throw 0;
         if (dm->isApplicationContext()) execute_job(reinterpret_cast<void*>(stamp));
         else dm->executeInApplicationContext(execute_job,reinterpret_cast<void*>(stamp));
     } catch (...) {
-        std::lock_guard<std::mutex> lock(guard); if (pendingCallbacks) --pendingCallbacks;
+        Concurrency::critical_section::scoped_lock lock(guard); if (pendingCallbacks) --pendingCallbacks;
         if (stamp == generation && phase == Phase::queued) {receipt=field("not_started"); phase=Phase::final;}
     }
     return 0;
@@ -76,9 +80,9 @@ HANDLE create_pipe() {
     if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return INVALID_HANDLE_VALUE;
     DWORD bytes = 0; GetTokenInformation(token,TokenGroups,nullptr,0,&bytes);
     std::vector<BYTE> data(bytes);
-    bool ok = bytes && GetTokenInformation(token,TokenGroups,data.data(),bytes,&bytes);
+    bool ok = bytes && GetTokenInformation(token,TokenGroups,&data[0],bytes,&bytes);
     CloseHandle(token); if (!ok) return INVALID_HANDLE_VALUE;
-    LPWSTR sid = nullptr; auto groups = reinterpret_cast<TOKEN_GROUPS*>(data.data());
+    LPWSTR sid = nullptr; auto groups = reinterpret_cast<TOKEN_GROUPS*>(&data[0]);
     for (DWORD i=0;i<groups->GroupCount;i++) if ((groups->Groups[i].Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) {
         if (!ConvertSidToStringSidW(groups->Groups[i].Sid,&sid)) return INVALID_HANDLE_VALUE;
         break;
@@ -88,12 +92,13 @@ HANDLE create_pipe() {
     PSECURITY_DESCRIPTOR sd = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(),SDDL_REVISION_1,&sd,nullptr)) return INVALID_HANDLE_VALUE;
     SECURITY_ATTRIBUTES sa = {sizeof(sa),sd,FALSE};
-    auto name = std::wstring(L"\\\\.\\pipe\\caxa-mcp-crx-v1-") + std::to_wstring(GetCurrentProcessId());
+    wchar_t pid[11]; _ultow_s(GetCurrentProcessId(), pid, _countof(pid), 10);
+    auto name = std::wstring(L"\\\\.\\pipe\\caxa-mcp-crx-v1-") + pid;
     HANDLE h = CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,1,16384,256,100,&sa);
     LocalFree(sd); return h;
 }
-void serve() {
+unsigned __stdcall serve(void*) {
     bool connected = false, answered = false; ULONGLONG since = 0;
     while (WaitForSingleObject(stopping,10) == WAIT_TIMEOUT) {
         if (!connected) {
@@ -114,10 +119,11 @@ void serve() {
             DisconnectNamedPipe(pipe); connected = false;
         }
     }
+    return 0;
 }
 void stop() {
     if (stopping) SetEvent(stopping);
-    if (worker.joinable()) worker.join();   // pipe uses NOWAIT; worker never waits for the UI thread
+    if (worker) {WaitForSingleObject(worker,INFINITE); CloseHandle(worker); worker=nullptr;} // NOWAIT; worker never waits for the UI
     if (pipe != INVALID_HANDLE_VALUE) {CloseHandle(pipe); pipe=INVALID_HANDLE_VALUE;}
     if (stopping) {CloseHandle(stopping); stopping=nullptr;}
     if (window) {DestroyWindow(window); window=nullptr;}
@@ -130,7 +136,8 @@ bool start() {
     if (!window) return false;
     stopping=CreateEventW(nullptr,TRUE,FALSE,nullptr); pipe=create_pipe();
     if (!stopping || pipe==INVALID_HANDLE_VALUE) return false;
-    worker=std::thread(serve); return true;
+    worker=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,serve,nullptr,0,nullptr));
+    return worker != nullptr;
 }
 }
 class ProbeApp : public AcRxArxApp {
@@ -142,7 +149,7 @@ public:
         stop(); AcRxArxApp::On_kUnloadAppMsg(p); return AcRx::kRetError;
     }
     AcRx::AppRetCode On_kUnloadAppMsg(void* p) override {
-        {std::lock_guard<std::mutex> lock(guard); if (phase == Phase::running || pendingCallbacks) return AcRx::kRetError;}
+        {Concurrency::critical_section::scoped_lock lock(guard); if (phase == Phase::running || pendingCallbacks) return AcRx::kRetError;}
         stop(); return AcRxArxApp::On_kUnloadAppMsg(p);
     }
     void RegisterServerComponents() override {}

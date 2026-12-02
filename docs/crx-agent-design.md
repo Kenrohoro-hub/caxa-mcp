@@ -5,7 +5,7 @@
 ### 当前状态
 
 - **已接通的部分：**独立原生 MCP 入口已能经真实 stdio 客户端列出两项测试工具、检查 CAXA 进程和拒绝无效修改指令。原有入口仍列出原来的 11 项工具。Windows 管道收发与超时不重发行为已用测试对端验证；这不是 CAXA 插件回执。
-- **源码已写、宿主待验：**测试插件和构建入口见[原生测试使用说明](../native/README.md)。本机 SDK 与 x64 导入库已核对；构建预检查停在缺少 MSBuild，未产出或加载本项目 `.crx`，没有生成或验证测试 EXB。下一项交付是编译、从真实 CAXA 回传圆的测量值，并目视核对测试窗口；不提前推进生产图纸修改。
+- **源码已写、宿主待验：**测试插件和构建入口见[原生测试使用说明](../native/README.md)。已按本机宿主及官方示例的实际 MFC 10 依赖，将构建目标修正为 VC10 x64。预检已运行 Windows 自带的 MSBuild，报 `MSB4019`：缺 `Microsoft.Cpp.Default.props`，未发现可用的配套 C++ 开发环境。原生状态仍为 `host_running: true`、`plugin_connected: false`；未产出本项目 `.crx`，没有生成或验证测试 EXB。可以在已有匹配工具的电脑上构建，再到本机加载。下一项交付是编译、从真实 CAXA 回传圆的测量值，并目视核对测试窗口；不提前推进生产图纸修改。
 - **五轮升级：0/5。** 先通过首版真实验收，再逐轮根据实际使用问题和成熟开源实现选改进、实施、重新验收，记录具体收益。开发中的修正或预检查不算一轮。
 
 ## 1. 首版从用户的四件事出发
@@ -102,7 +102,7 @@
 
 | 官方示例或声明 | 与设计的关系 |
 |---|---|
-| `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/Hello1140.vcxproj` | 示例配置含 `.crx` 目标、v140 和动态 MFC；实际可用的编译环境以步骤①为准。 |
+| `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1/Hello1100.vcxproj`、`ObjectCRX_Samples/bin/Hello1.crx` | 官方 VC10 工程有 Release/x64、动态 MFC 和 `.crx` 目标；随附预编译示例与当前电子图板共同使用 MFC 10，选型依据和实机加载步骤见原生测试说明。 |
 | `ObjectCRX_Samples/Chapter11_App/CrxDocManager/CrxEntryPoint.cpp`；`Inc/crxdocman.h` | 活动文档、文档锁、模板新建与按路径打开；头文件区分应用和文档上下文，不能在管道线程直接调用。 |
 | `ObjectCRX_Samples/Chapter02_BasicObjects/CreateDimension/CreateEnts.cpp`；`Chapter02_BasicObjects/GetEntsOnLayer` 和 `Chapter05_CRXed/SelectionSet`（均在 `ObjectCRX_Samples/`） | 创建原生标注、遍历实体、用选择集过滤，不依赖截图猜坐标。 |
 | `Inc/dbents.h`；`Inc/dbtrans.h`；`Inc/dbmain.h` | 圆半径、线端点、事务提交/中止、几何范围及保存接口；该版本数据库的 `dxfOut` 声明被注释，不能据此承诺当前图可直接导出 DXF。 |
