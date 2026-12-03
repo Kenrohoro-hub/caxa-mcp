@@ -103,7 +103,8 @@ class DxfMcpWorkflowTests(unittest.IsolatedAsyncioTestCase):
                         "caxa_draw_dimension", "caxa_draw_parametric_part", "caxa_open_drawing",
                         "caxa_send_command", "caxa_capture_screen", "caxa_capture_view", "caxa_export_drawing",
                         "caxa_generate_flange_dxf", "caxa_inspect_dxf", "caxa_preview_hole_resize",
-                        "caxa_apply_hole_resize",
+                        "caxa_apply_hole_resize", "caxa_inspect_exb", "caxa_prepare_exb_hole_resize",
+                        "caxa_save_exb_working_copy", "caxa_verify_exb_hole_resize",
                     })
 
                     async def call(tool, **arguments):

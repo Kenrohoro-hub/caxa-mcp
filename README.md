@@ -32,12 +32,13 @@
 ## 🌟 核心特性 (Key Features)
 
 - **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
+- **开发版另有 4 个原生 EXB 工作流工具**：离线查圆、准备改径副本、请求 CAXA 保存、从磁盘读回核对后交付。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
   - 完美适配 A0、A1、A2、A3、A4 横竖版图幅。
 - **CAXA CAD 深度进程与窗口联动**：
-  - 自动定位本机 CAXA 2023 安装路径（`CDRAFT_M.exe`）；
+  - 从环境变量或 Windows 安装信息定位 CAXA 电子图板（`CDRAFT_M.exe`）；
   - 优先在现有 CAXA 实例中打开图纸，并核对窗口标题后返回结果；
   - 自动预览打开带版本编号的临时 DXF，生成工具可继续写源 DXF；
   - 可保存 CAXA 窗口 PNG，也可通过 MCP 直接返回 PNG。
@@ -53,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> 当前以 **离线 DXF 出图、查图、改图为主，CAXA 窗口预览为辅**。本项目已弃用[原生 CRX 方案](docs/crx-agent-design.md)，不依赖 CRX、VC2010 或 CAXA 插件，也不提供原生 EXB 自动改图。原有 MCP 工具仍可使用。
+> **DXF** 可离线出图和改图。**EXB** 由 `ezexb` 读取、定位和读回核验，由 CAXA 编辑并原生保存，始终使用副本。项目不依赖 CRX、VC2010 或 CAXA 插件，不提供可用于生产图纸的离线 EXB 二进制写回。
 
 ```mermaid
 graph TD
@@ -64,18 +65,21 @@ graph TD
         Server --> Workflow[离线生成／查图／改图]
         Workflow --> Engine[CAD Engine<br>图框、标题栏和法兰几何]
         Workflow -->|读取、另存、读回核验| DXF[DXF 文件]
-        Server --> Controller[可选 CAXA 窗口操作]
+        Server --> NativeCheck[EXB 查图、准备副本、读回核验]
+        NativeCheck -->|只读| EXB[EXB 工作副本]
+        Server --> Controller[CAXA 窗口操作]
     end
 
     Controller -->|打开或截图| CAXA[CAXA 电子图板]
     DXF -.->|按需打开副本| CAXA
+    CAXA -->|编辑并原生保存| EXB
 ```
 
 ---
 
 ## 安装一次 供多个 Agent 使用
 
-在 Windows 上运行，需要 Python 3.10+ 和项目依赖，客户端须支持本地 MCP stdio。离线工具不需要安装或启动 CAXA；打开图纸和截图需要 CAXA 及可操作的桌面窗口。下列固定版本安装命令不含本地开发版的四个离线工具。
+在 Windows 上运行，需要 Python 3.10+ 和项目依赖，客户端须支持本地 MCP stdio。离线工具不需要安装或启动 CAXA；打开图纸和截图需要 CAXA 及可操作的桌面窗口。下列固定版本安装命令不含本地开发版新增的 DXF 和 EXB 工具。
 
 ```powershell
 uv tool install 'git+https://github.com/phosugar/caxa-mcp.git@v0.3.0'
@@ -138,7 +142,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 离线 DXF 快速上手（本地开发版）
 
-用下列字段连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径；也可使用另一个已装项目依赖的 Python。修改客户端配置后重新连接，工具清单应有 15 项。
+用下列字段连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径；也可使用另一个已装项目依赖的 Python。修改客户端配置后重新连接，开发版工具清单应有 19 项。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`
@@ -149,6 +153,27 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 4. 同一次连接内，把成功返回的 `preview_id` 交给 `caxa_apply_hole_resize`，指定另一个新 `.dxf` 路径。源图变了要重新预览；同一个连接只保留最近一次预览，提交成功后不能重复提交。如果没收到结果，先查目标文件，不要直接重发。
 
 `geometry_verified` 只表示已从副本读回并核对圆图元。首版只改明确以毫米为单位、位于模型空间的二维独立圆；**不自动改旧标注、剖视或块内图元**。结果会列出可能仍在引用旧孔径的标注，即使列表为空也要复核关联视图。如需看外观，再用 CAXA 打开副本。旧 EXB 可以在 CAXA 手动另存为 DXF 副本再尝试，转换保真没有验证。
+
+## 原生 EXB 改孔径（本地开发版）
+
+先用本地源码启动 MCP（见上节连接字段）。在项目环境安装 `ezexb` 扩展依赖：
+
+```powershell
+uv pip install --python .\.venv\Scripts\python.exe -e '.[exb]'
+```
+
+只读与核验不需要打开 CAXA。编辑需要可操作的 CAXA 桌面和有权限控制它的 Agent。建议先用一张测试图：一组四个 Ø10 的独立圆、一个同为 Ø10 的干扰圆，再放一条写着 `4×Ø10` 的文字。各数值按图纸自身单位解释，不自动认定为毫米。
+
+| 步骤 | 操作 |
+| --- | --- |
+| 1. 查图 | `caxa_inspect_exb` 查询指定图纸空间（`space_id`）的独立圆，按直径、图层或区域缩小候选。记录 `revision` 和四个目标的 `[x,y]`。`circle_edit_coverage=false` 时不要改；仅标注语义尚未解释的情况会单独列诊断。 |
+| 2. 准备副本 | `caxa_prepare_exb_hole_resize` 传入 `source_revision`、`centers`、`old_diameter=10`、`new_diameter=12` 和新的 `output_path`。有同位圆、源图变更或目标不唯一时会停止。`open_in_caxa=true` 可直接打开 `working_path`；窗口结果另列，不影响副本。 |
+| 3. 在 CAXA 编辑并保存 | 只在返回的工作副本、指定图纸空间改圆，逐一核对选中的圆心与原半径，修改已有圆的半径（Ø12 对应 R6），不要删圆重画。无法确认对象则停。退出正在编辑的对话框，调用 `caxa_save_exb_working_copy` 或在该副本中使用 CAXA 的保存功能。`save_requested` 只表示发送了保存操作。 |
+| 4. 核验与重开 | `caxa_verify_exb_hole_resize` 传同一连接的 `edit_id`，可选 `reopen_in_caxa=true`。只有磁盘读回通过才会写到原先约定的 `output_path`；如果 CAXA 重开失败，已核验的成品保留，窗口失败单独报告。还要在 CAXA 里量径并复核标注与关联视图。 |
+
+- `circles_verified` 表示从副本读回核对了目标圆、其他存储圆及结果列出的基本几何类型，不表示标注、块实例、样式、剖视等都已核对。`possible_old_diameter_annotations` 是对部分旧孔径文字的提示，结果为空也不能跳过复核。程序不会自动替你改标注。
+- 如果 CAXA 保存成 `ezexb` 不支持的图纸版本，保留工作副本并在 CAXA 中选择能读取的 **原生 EXB** 版本另存，仍用该工作副本路径核验。不要把试验文件覆盖到源图。没有通过核验不会产生最终交付文件；可先检查或保留 `working_path` 中的手动结果。每个 MCP 连接只保留最近一次计划。关闭工作副本后，可清理其所在的独立 `caxa-exb-*` 文件夹。
+- 已核验：本机样图的读取、定位和通过真实 MCP 的读盘校验。文件实验在一个 CAXA 10.0 格式样图副本中把四个圆从 Ø16 改为 Ø18.25，确认一个同径干扰圆仍为 Ø16，源文件未变；这不是 CAXA 界面实测。**CAXA 2020 界面选孔、保存并重开仍待在可操作桌面上验收；离线写回实验没有加入工具。**
 
 ## 💡 使用示例 (Examples)
 
@@ -189,7 +214,7 @@ AI 将自动调用 `caxa_draw_parametric_part` 工具，2 秒内即可在您的 
 python -m unittest discover -s tests -v
 ```
 
-测试通过真实 MCP 连接生成、查询和修改临时 DXF，包含旧标注、同径干扰圆、两组相似孔、源图变更和禁止覆盖。CAXA 窗口打开与截图需在可用桌面上单独验收。
+测试通过真实 MCP 连接生成、查询和修改临时 DXF；EXB 测试覆盖同位干扰圆、支持范围、误保存、读回时源图变更、结果不覆盖及窗口回执与磁盘核验分离。实际 CAXA 改孔及重开需在可用桌面上单独验收。
 
 ---
 

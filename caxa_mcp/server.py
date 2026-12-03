@@ -527,6 +527,13 @@ def caxa_inspect_exb(
     return exb_workflow.inspect_exb(file_path, space_id, window, diameter, layer, offset, limit)
 
 
+def _open_exb_copy(path: str) -> dict[str, Any]:
+    try:
+        return controller.open_drawing(path)
+    except (OSError, RuntimeError) as exc:
+        return {"success": False, "requested_file": path, "error": str(exc)}
+
+
 @mcp.tool()
 def caxa_prepare_exb_hole_resize(
     file_path: str,
@@ -537,18 +544,21 @@ def caxa_prepare_exb_hole_resize(
     source_revision: str,
     space_id: int | None = None,
     layer: str | None = None,
+    open_in_caxa: bool = False,
 ) -> dict[str, Any]:
     """Prepare a native EXB working copy for one to four explicitly identified circles.
 
     Pass the revision and stored [x, y] centers from caxa_inspect_exb, and a new output path.
-    Open only working_path
-    in CAXA, confirm each circle in the named space and edit its diameter in CAXA. This tool does
-    not change geometry or launch CAXA. The original and final path are not written.
+    With open_in_caxa, open only the prepared working copy and return a separate window receipt.
+    Confirm the targets and edit them via CAXA's UI. This tool does not edit geometry, the original,
+    or the final path.
     """
     global _pending_exb_edit
     _pending_exb_edit, result = exb_workflow.prepare_hole_resize(
         file_path, output_path, centers, old_diameter, new_diameter, source_revision, space_id, layer,
     )
+    if open_in_caxa:
+        result["caxa_open"] = _open_exb_copy(result["working_path"])
     return result
 
 
@@ -571,16 +581,20 @@ def caxa_save_exb_working_copy(edit_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def caxa_verify_exb_hole_resize(edit_id: str) -> dict[str, Any]:
+def caxa_verify_exb_hole_resize(edit_id: str, reopen_in_caxa: bool = False) -> dict[str, Any]:
     """Read back a CAXA-saved working EXB and publish a verified copy at the planned new path.
 
     Save the working copy in CAXA first. Checks stored circles and supported basic geometry. Flags
-    potential old diameter text but does not validate annotations or CAXA rendering. Open the final
-    output in CAXA separately for visual review.
+    potential old diameter text but does not validate annotations or CAXA rendering. Set
+    reopen_in_caxa to request a fresh open of the published output, reported separately.
     """
     global _pending_exb_edit
     result = exb_workflow.verify_hole_resize(_exb_edit(edit_id))
     _pending_exb_edit = None
+    if reopen_in_caxa:
+        opened = _open_exb_copy(result["output_path"])
+        result["caxa_open"] = opened
+        result["reopened_in_caxa"] = bool(opened.get("success") and opened.get("already_open") is False)
     return result
 
 

@@ -60,6 +60,9 @@ def _decode(data: bytes):
     reader = _reader()
     try:
         return reader.read_bytes(data, strict=False)
+    except reader.UnsupportedFeatureError as exc:
+        raise ValueError(f"This EXB layout is not supported by ezexb. In CAXA, try a supported native EXB "
+                         f"save format on a separate copy, not DXF or the original: {exc}") from exc
     except reader.ExbError as exc:
         raise ValueError(f"ezexb could not read this native drawing: {exc}") from exc
 

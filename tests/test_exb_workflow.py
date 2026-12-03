@@ -133,3 +133,25 @@ class ExbWorkflowTests(TestCase):
         self.assertFalse(self.out.exists())
         self.assertEqual(list(self.root.glob('.caxa-verified-*.exb')), [])
         self.assertTrue(plan.working.exists())
+
+    def test_window_failures_do_not_erase_a_prepared_copy_or_verified_output(self):
+        from caxa_mcp import server
+
+        self.decode.return_value = stored(circle(0, 0))
+        with (
+            patch.object(server, "_pending_exb_edit", None),
+            patch.object(server.controller, "open_drawing", side_effect=FileNotFoundError("CAXA not found")) as open_,
+        ):
+            prepared = server.caxa_prepare_exb_hole_resize(str(self.source), str(self.out), [(0, 0)],
+                                                          10, 12, self.revision, open_in_caxa=True)
+            self.assertFalse(prepared["caxa_open"]["success"])
+            self.assertFalse(self.out.exists())
+            open_.assert_called_once_with(prepared["working_path"])
+            Path(prepared["working_path"]).write_bytes(b"a saved working copy")
+            self.decode.return_value = stored(circle(0, 0, radius=6))
+            verified = server.caxa_verify_exb_hole_resize(prepared["edit_id"], reopen_in_caxa=True)
+            self.assertEqual(verified["status"], "circles_verified")
+            self.assertFalse(verified["reopened_in_caxa"])
+            self.assertFalse(verified["caxa_open"]["success"])
+            self.assertEqual(open_.call_args.args, (str(self.out),))
+            self.assertEqual(self.out.read_bytes(), b"a saved working copy")

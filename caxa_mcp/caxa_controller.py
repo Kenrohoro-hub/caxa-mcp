@@ -293,12 +293,13 @@ class CAXAController:
             hwnd = self.find_main_window(pids)
             reused = bool(pids)
 
-            def result(success: bool, error: Optional[str] = None):
+            def result(success: bool, error: Optional[str] = None, *, already_open: bool = False):
                 return {
                     "success": success,
                     "requested_file": path,
                     "opened_file": path if success else None,
                     "reused_instance": reused,
+                    "already_open": already_open,
                     "status": self.get_status(hwnd),
                     **({"error": error} if error else {}),
                 }
@@ -311,7 +312,7 @@ class CAXAController:
                         return result(False, "CAXA is running but its main window is not available.")
                     previous = self._document_name(win32gui.GetWindowText(hwnd))
                     if not self._owned_dialog(hwnd) and self._matches_path(previous, path):
-                        return result(True)
+                        return result(True, already_open=True)
                     error = self._submit_open_dialog(hwnd, path, wait_seconds)
                     if error:
                         return result(False, error)
