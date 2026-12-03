@@ -53,7 +53,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> 原生 CRX 正在开发：[测试入口与构建说明](native/README.md)；[实施状态和方案](docs/crx-agent-design.md)。以下架构图仍描述当前 DXF 方案。
+> 当前维护 **DXF 出图和 CAXA 窗口联动**。本项目已弃用[原生 CRX 方案](docs/crx-agent-design.md)，不再推进 VC2010 环境搭建、插件编译或原生 EXB 自动改图；现有 MCP 入口和工具保持不变。
 
 ```mermaid
 graph TD
