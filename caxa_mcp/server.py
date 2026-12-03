@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import dxf_workflow
+from caxa_mcp import dxf_workflow, exb_workflow
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
@@ -33,6 +33,7 @@ current_engine: Optional[CADEngine] = None
 active_dxf_path: str = DEFAULT_DRAWING_PATH
 controller = CAXAController()
 _pending_hole_edit: dxf_workflow.HoleEdit | None = None
+_pending_exb_edit: exb_workflow.HoleEdit | None = None
 
 
 def _open_generated_file(source_path: str) -> Dict[str, Any]:
@@ -505,6 +506,63 @@ def caxa_apply_hole_resize(preview_id: str, output_path: str) -> dict[str, Any]:
         raise ValueError("Preview ID is unavailable. Run caxa_preview_hole_resize in this session first.")
     result = dxf_workflow.apply_hole_resize(plan, output_path)
     _pending_hole_edit = None
+    return result
+
+
+@mcp.tool()
+def caxa_inspect_exb(
+    file_path: str,
+    space_id: int | None = None,
+    window: exb_workflow.Window | None = None,
+    diameter: float | None = None,
+    layer: str | None = None,
+    offset: int = 0,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Read independent circles stored directly in EXB drawing spaces without opening CAXA.
+
+    Inspect reader_complete and diagnostics. Coordinates are stored drawing units, not inferred mm.
+    window filters circle centers. Block inserts and cached dimensions are not editable circles.
+    """
+    return exb_workflow.inspect_exb(file_path, space_id, window, diameter, layer, offset, limit)
+
+
+@mcp.tool()
+def caxa_prepare_exb_hole_resize(
+    file_path: str,
+    output_path: str,
+    centers: list[exb_workflow.Point],
+    old_diameter: float,
+    new_diameter: float,
+    space_id: int | None = None,
+    layer: str | None = None,
+) -> dict[str, Any]:
+    """Prepare a native EXB working copy for one to four explicitly identified circles.
+
+    Use stored [x, y] centers from caxa_inspect_exb and a new output path. Open only working_path
+    in CAXA, confirm each circle in the named space and edit its diameter in CAXA. This tool does
+    not change geometry or launch CAXA. The original and final path are not written.
+    """
+    global _pending_exb_edit
+    _pending_exb_edit, result = exb_workflow.prepare_hole_resize(
+        file_path, output_path, centers, old_diameter, new_diameter, space_id, layer,
+    )
+    return result
+
+
+@mcp.tool()
+def caxa_verify_exb_hole_resize(edit_id: str) -> dict[str, Any]:
+    """Read back a CAXA-saved working EXB and publish a verified copy at the planned new path.
+
+    Save the working copy in CAXA first. Checks the target and other stored circles, not annotations
+    or visual equivalence. If requested, open the final output in CAXA separately for visual review.
+    """
+    global _pending_exb_edit
+    plan = _pending_exb_edit
+    if plan is None or plan.edit_id != edit_id:
+        raise ValueError("EXB edit ID is unavailable. Prepare a working copy in this MCP session first.")
+    result = exb_workflow.verify_hole_resize(plan)
+    _pending_exb_edit = None
     return result
 
 

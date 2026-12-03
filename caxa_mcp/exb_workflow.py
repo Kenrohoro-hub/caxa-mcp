@@ -1,0 +1,261 @@
+"""Read native drawings and verify EXB copies written by CAXA, not by ezexb."""
+
+import hashlib
+import math
+import os
+import tempfile
+from collections import Counter
+from dataclasses import dataclass, replace
+from pathlib import Path
+from uuid import uuid4
+
+Point = tuple[float, float]
+Window = tuple[Point, Point]
+_TOLERANCE = 1e-6
+
+
+def _reader():
+    try:
+        import ezexb
+    except ModuleNotFoundError as exc:
+        if exc.name != "ezexb":
+            raise
+        raise RuntimeError("EXB reading requires the optional caxa-mcp[exb] dependency.") from exc
+    return ezexb
+
+
+def _exb_path(value: str) -> Path:
+    path = Path(value).expanduser().absolute()
+    if path.suffix.lower() != ".exb":
+        raise ValueError("Choose a native .exb file.")
+    return path
+
+
+def _read_bytes(path: Path) -> bytes:
+    if not path.is_file():
+        raise FileNotFoundError(f"EXB file not found: {path}")
+    limit = _reader().DEFAULT_MAX_FILE_BYTES
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"EXB file exceeds the reader limit: {path}")
+    return data
+
+
+def _decode(data: bytes):
+    reader = _reader()
+    try:
+        return reader.read_bytes(data, strict=False)
+    except reader.ExbError as exc:
+        raise ValueError(f"ezexb could not read this native drawing: {exc}") from exc
+
+
+def _revision(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _close(left: float, right: float) -> bool:
+    return math.isclose(left, right, rel_tol=0, abs_tol=_TOLERANCE)
+
+
+def _diameter(value: float) -> None:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("Diameter must be a positive finite number in stored drawing units.")
+
+
+def _output_path(value: str) -> Path:
+    path = _exb_path(value)
+    path = path.parent.resolve(strict=True) / path.name
+    if not path.parent.is_dir():
+        raise ValueError(f"Choose an existing output directory: {path.parent}")
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"Choose a new EXB output path: {path}")
+    return path
+
+
+@dataclass(frozen=True)
+class Circle:
+    ordinal: int
+    entity_id: int
+    block_id: int | None
+    layer: str | None
+    center: tuple[float, float, float]
+    radius: float
+    x_axis: tuple[float, float, float]
+    y_axis: tuple[float, float, float]
+    stored_axes: tuple | None
+    hidden: int
+
+    def geometry_key(self) -> tuple:
+        return (self.block_id, self.layer, self.center, self.radius,
+                self.x_axis, self.y_axis, self.stored_axes, self.hidden)
+
+    def row(self, space_id: int) -> dict:
+        return {"entity_id": self.entity_id, "space_id": space_id, "layer": self.layer,
+                "center": self.center, "diameter": self.radius * 2, "hidden": bool(self.hidden)}
+
+
+def _circles(document) -> list[Circle]:
+    return [Circle(i, e.id, e.block_id, e.style.layer_name, e.geometry.center, e.geometry.radius,
+                   e.geometry.x_axis, e.geometry.y_axis, e.geometry.stored_axes,
+                   e.attributes.hide_flag_raw)
+            for i, e in enumerate(document.entities) if e.kind == "Circle"]
+
+
+def _spaces(document) -> dict:
+    return {s.id: s for s in document.spaces}
+
+
+def _summary(document) -> dict:
+    return {"reader_profile": document.profile, "product_build": document.file_info.product_build.value,
+            "reader_complete": document.report.complete,
+            "unsupported_entity_count": document.report.unsupported_entity_count,
+            "diagnostics": dict(Counter(d.code for d in document.report.diagnostics)),
+            "units": document.units, "coordinate_system": document.coordinate_system}
+
+
+def inspect_exb(file_path: str, space_id: int | None = None, window: Window | None = None,
+                diameter: float | None = None, layer: str | None = None,
+                offset: int = 0, limit: int = 100) -> dict:
+    if not (offset >= 0 and 1 <= limit <= 200):
+        raise ValueError("offset must be non-negative and limit must be 1–200.")
+    if diameter is not None:
+        _diameter(diameter)
+    if window is not None:
+        (x0, y0), (x1, y1) = window
+        if not all(map(math.isfinite, (x0, y0, x1, y1))) or x0 >= x1 or y0 >= y1:
+            raise ValueError("window must contain finite bottom-left and top-right corners.")
+    path = _exb_path(file_path)
+    data = _read_bytes(path)
+    document = _decode(data)
+    spaces = _spaces(document)
+    if space_id is not None and space_id not in spaces:
+        raise ValueError(f"Unknown EXB space_id: {space_id}")
+    selected = spaces if space_id is None else {space_id: spaces[space_id]}
+    space_by_block = {s.block_id: s.id for s in selected.values()}
+    rows = [circle.row(space_by_block[circle.block_id]) for circle in _circles(document)
+            if circle.block_id in space_by_block
+            and (layer is None or circle.layer == layer)
+            and (diameter is None or _close(circle.radius * 2, diameter))
+            and (window is None or x0 <= circle.center[0] <= x1 and y0 <= circle.center[1] <= y1)]
+    page = rows[offset:offset + limit]
+    return {"status": "inspected", "file_path": str(path), "revision": _revision(data), **_summary(document),
+            "spaces": [{"space_id": s.id, "name": s.name.value} for s in spaces.values()],
+            "circles": {"match_count": len(rows), "returned_count": len(page), "items": page,
+                        "next_offset": offset + limit if offset + limit < len(rows) else None}}
+
+
+@dataclass(frozen=True)
+class HoleEdit:
+    edit_id: str
+    source: Path
+    source_revision: str
+    working: Path
+    output: Path
+    space_id: int
+    targets: tuple[Circle, ...]
+    expected: Counter
+    new_diameter: float
+
+
+def _geometry(document) -> Counter:
+    return Counter(circle.geometry_key() for circle in _circles(document))
+
+
+def _check_coverage(document) -> None:
+    if not document.report.complete:
+        raise ValueError("The EXB read is incomplete. Inspect the file diagnostics before preparing an edit.")
+
+
+def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
+                        old_diameter: float, new_diameter: float, space_id: int | None = None,
+                        layer: str | None = None) -> tuple[HoleEdit, dict]:
+    _diameter(old_diameter)
+    _diameter(new_diameter)
+    if not 1 <= len(centers) <= 4 or not all(math.isfinite(n) for point in centers for n in point):
+        raise ValueError("Supply one to four finite [x, y] circle centers from the selected EXB space.")
+    if _close(old_diameter, new_diameter):
+        raise ValueError("The new diameter must differ from the old diameter.")
+    source = _exb_path(file_path).resolve(strict=True)
+    output = _output_path(output_path)
+    data = _read_bytes(source)
+    revision = _revision(data)
+    document = _decode(data)
+    _check_coverage(document)
+    spaces = _spaces(document)
+    if space_id is None and len(spaces) == 1:
+        space_id = next(iter(spaces))
+    if space_id not in spaces:
+        raise ValueError("Choose a space_id returned by caxa_inspect_exb.")
+    space = spaces[space_id]
+    circles = _circles(document)
+    sheet = [circle for circle in circles if circle.block_id == space.block_id]
+    targets = []
+    for x, y in centers:
+        matches = [c for c in sheet if _close(c.center[0], x) and _close(c.center[1], y)
+                   and _close(c.radius * 2, old_diameter) and (layer is None or c.layer == layer)]
+        if len(matches) != 1 or matches[0] in targets:
+            raise ValueError(f"Center [{x}, {y}] does not identify one distinct circle of the old diameter.")
+        target = matches[0]
+        if target.hidden or target.stored_axes is not None or not _close(target.center[2], 0):
+            raise ValueError("The target is hidden or is not a standard planar circle.")
+        targets.append(target)
+    changed = {c.ordinal for c in targets}
+    expected = Counter((replace(c, radius=new_diameter / 2) if c.ordinal in changed else c).geometry_key()
+                       for c in circles)
+    working_directory = Path(tempfile.mkdtemp(prefix="caxa-exb-", dir=output.parent))
+    working = working_directory / f"{working_directory.name}.exb"
+    try:
+        with working.open("xb") as stream:
+            stream.write(data)
+    except OSError:
+        working.unlink(missing_ok=True)
+        working_directory.rmdir()
+        raise
+    plan = HoleEdit(uuid4().hex, source, revision, working, output, space_id,
+                    tuple(targets), expected, new_diameter)
+    return plan, {"status": "working_copy_ready", "edit_id": plan.edit_id,
+                  "source_path": str(source), "working_path": str(working), "output_path": str(output),
+                  "space_name": space.name.value, "units": document.units, "new_diameter": new_diameter,
+                  "targets": [circle.row(space_id) for circle in targets],
+                  "annotation_status": "needs_review", "reader_complete": document.report.complete}
+
+
+def _check_source(plan: HoleEdit) -> None:
+    if _revision(_read_bytes(plan.source)) != plan.source_revision:
+        raise ValueError("The original EXB changed after planning; the result was not published.")
+
+
+def _publish(data: bytes, output: Path, before_publish) -> None:
+    fd, name = tempfile.mkstemp(prefix=".caxa-verified-", suffix=".exb", dir=output.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        before_publish()
+        # Windows rename and POSIX link both refuse a destination created during readback.
+        if os.name == "nt":
+            staged.rename(output)
+        else:
+            os.link(staged, output)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def verify_hole_resize(plan: HoleEdit) -> dict:
+    _output_path(str(plan.output))
+    _check_source(plan)
+    data = _read_bytes(plan.working)
+    if _revision(data) == plan.source_revision:
+        raise ValueError("The working copy has not changed on disk. Save it in CAXA before verifying.")
+    document = _decode(data)
+    _check_coverage(document)
+    if _geometry(document) != plan.expected:
+        raise ValueError("Stored circle geometry does not match the plan. No output was published.")
+    _publish(data, plan.output, lambda: _check_source(plan))
+    return {"status": "circles_verified", "source_path": str(plan.source),
+            "working_path": str(plan.working), "output_path": str(plan.output),
+            "output_revision": _revision(data), "unchanged_other_circles": sum(plan.expected.values()) - len(plan.targets),
+            "targets": [replace(circle, radius=plan.new_diameter / 2).row(plan.space_id) for circle in plan.targets],
+            "annotation_status": "needs_review", "non_circle_geometry_status": "not_checked",
+            "reopened_in_caxa": False}
