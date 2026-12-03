@@ -31,7 +31,7 @@
 
 ## 🌟 核心特性 (Key Features)
 
-- **11 个 MCP 工具**，支持环境自检、图纸生成、CAXA 窗口操作和原分辨率截图。
+- **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
@@ -53,7 +53,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> 当前维护 **DXF 出图和 CAXA 窗口联动**。本项目已弃用[原生 CRX 方案](docs/crx-agent-design.md)，不再推进 VC2010 环境搭建、插件编译或原生 EXB 自动改图；现有 MCP 入口和工具保持不变。
+> 当前以 **离线 DXF 出图、查图、改图为主，CAXA 窗口预览为辅**。本项目已弃用[原生 CRX 方案](docs/crx-agent-design.md)，不依赖 CRX、VC2010 或 CAXA 插件，也不提供原生 EXB 自动改图。原有 MCP 工具仍可使用。
 
 ```mermaid
 graph TD
@@ -61,21 +61,21 @@ graph TD
     -->|JSON-RPC via stdio| Server[CAXA FastMCP Server<br>caxa_mcp/server.py]
     
     subgraph CAXA_MCP [CAXA-MCP Core]
-        Server --> Engine[CAD Engine<br>国标机械制图引擎]
-        Server --> Controller[CAXA Controller<br>进程与窗口交互控制器]
-        Engine --> DXF[标准 R2010 DXF 生成器<br>ACADTXT.SHX + GB 图层/尺寸体系]
+        Server --> Workflow[离线生成／查图／改图]
+        Workflow --> Engine[CAD Engine<br>图框、标题栏和法兰几何]
+        Workflow -->|读取、另存、读回核验| DXF[DXF 文件]
+        Server --> Controller[可选 CAXA 窗口操作]
     end
 
-    Controller -->|IPC / CLI / Shell| CAXA[CAXA CAD 电子图板 2023<br>CDRAFT_M.exe]
-    DXF -->|Auto Load| CAXA
-    CAXA -->|HWND / Screenshot| Controller
+    Controller -->|打开或截图| CAXA[CAXA 电子图板]
+    DXF -.->|按需打开副本| CAXA
 ```
 
 ---
 
 ## 安装一次 供多个 Agent 使用
 
-在安装了 CAXA 电子图板的 Windows 机器上运行。支持通过标准 MCP stdio 启动本地进程的客户端，客户端可选用各自的配置格式。
+在 Windows 上运行，需要 Python 3.10+ 和项目依赖，客户端须支持本地 MCP stdio。离线工具不需要安装或启动 CAXA；打开图纸和截图需要 CAXA 及可操作的桌面窗口。下列固定版本安装命令不含本地开发版的四个离线工具。
 
 ```powershell
 uv tool install 'git+https://github.com/phosugar/caxa-mcp.git@v0.3.0'
@@ -124,13 +124,31 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_send_command` | 向 CAXA 窗口发送 CAD 命令快捷键或执行宏 | `command_string`, `press_enter` |
 | `caxa_capture_screen` | 原分辨率截图保存到本地，返回文件路径 | `output_path` |
 | `caxa_capture_view` | 将 CAXA 窗口原分辨率 PNG 直接返回给 MCP 客户端 | 无 |
-| `caxa_export_drawing` | 将当前绘制成果导出保存为指定文件 | `output_path` |
+| `caxa_export_drawing` | 保存 MCP 会话内生成的 DXF；不读取 CAXA 当前窗口 | `output_path` |
+| `caxa_generate_flange_dxf` | 离线生成 A3、1:1、四孔法兰 DXF，读回核对图框、标题栏和尺寸 | `output_path`、`part_no`、`material`；可选尺寸、标题 |
+| `caxa_inspect_dxf` | 只读查询模型空间的平面圆和文字、尺寸；返回匹配总数和本页数量 | `file_path`、`window`、`diameter`、`layer`、`text_contains`、`offset`、`limit` |
+| `caxa_preview_hole_resize` | 定位一个四孔均布组，列出候选和可能仍在引用旧孔径的标注；不写文件 | `file_path`、`window`、`old_diameter`、`new_diameter`；可选 `pattern_center`、`pcd`、`layer` |
+| `caxa_apply_hole_resize` | 按预览另存新的 DXF，读回核对孔径、孔心和其他圆 | `preview_id`、`output_path` |
 
 CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出字体替换等对话框，先在 CAXA 中处理，再重试工具。打开失败时查看返回的 `error`。
 
 连续绘图时可以把图元和尺寸工具的 `auto_save_and_open` 设为 `false`，完成后调用一次 `caxa_open_drawing` 预览。生成工具返回的 `file_path` 或 `saved_path` 指向实际保存的 DXF。默认生成路径和预览副本都是会话临时文件，需要保留时用 `caxa_export_drawing` 导出到自己的目录，或在新建图纸时指定 `save_path`。
 
 ---
+
+## 离线 DXF 快速上手（本地开发版）
+
+用下列字段连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径；也可使用另一个已装项目依赖的 Python。修改客户端配置后重新连接，工具清单应有 15 项。
+
+- `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
+- `args`：`["<PROJECT_ROOT>/server.py"]`
+
+1. 用 `caxa_generate_flange_dxf` 指定一个尚不存在的 `.dxf` 路径（目录须已存在）及图号、材料。默认外径 160、内径 50、厚度 20、分度圆 Ø120、四孔 Ø10，单位为毫米。模板放不下会拒绝输出，不自动改变比例或零件尺寸。
+2. 用 `caxa_inspect_dxf` 查源图。`window` 是 `[[左, 下], [右, 上]]`，按圆心筛选；文字在模型空间单独搜索。`match_count` 是筛选后的总数，`returned_count` 是本页数量，可用 `next_offset` 继续读。未声明为毫米的图纸可查图，但不会假定单位来改孔。
+3. 用 `caxa_preview_hole_resize` 预览，例如把默认法兰的四孔从 Ø10 改为 Ø12：区域 `[[240,90],[390,235]]`，组中心 `[315,163]`，分度圆直径 `120`。有多个可能的孔组时，缩小范围，或同时提供组中心和分度圆直径；数量不符、孔不是均布或图层锁定时不会发出预览号。
+4. 同一次连接内，把成功返回的 `preview_id` 交给 `caxa_apply_hole_resize`，指定另一个新 `.dxf` 路径。源图变了要重新预览；同一个连接只保留最近一次预览，提交成功后不能重复提交。如果没收到结果，先查目标文件，不要直接重发。
+
+`geometry_verified` 只表示已从副本读回并核对圆图元。首版只改明确以毫米为单位、位于模型空间的二维独立圆；**不自动改旧标注、剖视或块内图元**。结果会列出可能仍在引用旧孔径的标注，即使列表为空也要复核关联视图。如需看外观，再用 CAXA 打开副本。旧 EXB 可以在 CAXA 手动另存为 DXF 副本再尝试，转换保真没有验证。
 
 ## 💡 使用示例 (Examples)
 
@@ -165,10 +183,13 @@ AI 将自动调用 `caxa_draw_parametric_part` 工具，2 秒内即可在您的 
 
 ## 🧪 自动化测试 (Tests)
 
-运行全套单元与拓扑校验测试：
-```bash
-python tests/test_caxa_mcp.py
+在项目根目录运行自动测试（不打开 CAXA）：
+
+```powershell
+python -m unittest discover -s tests -v
 ```
+
+测试通过真实 MCP 连接生成、查询和修改临时 DXF，包含旧标注、同径干扰圆、两组相似孔、源图变更和禁止覆盖。CAXA 窗口打开与截图需在可用桌面上单独验收。
 
 ---
 

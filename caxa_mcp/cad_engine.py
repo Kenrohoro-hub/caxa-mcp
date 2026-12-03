@@ -589,9 +589,12 @@ class CADEngine:
             self.add_circle((bx, by), bolt_d / 2.0, add_centerline=True)
 
         if add_dimensions:
-            self.add_dimension_diameter((tv_cx, tv_cy), outer_d / 2.0, angle_deg=45)
-            self.add_dimension_diameter((tv_cx, tv_cy), inner_d / 2.0, angle_deg=135)
-            self.add_dimension_linear((f_left, fv_cy + outer_d / 2), (f_right, fv_cy + outer_d / 2), offset=10)
+            self.add_dimension_diameter((tv_cx, tv_cy), outer_d / 2.0, angle_deg=45,
+                                        override_text=f"Φ{outer_d:.12g}")
+            self.add_dimension_diameter((tv_cx, tv_cy), inner_d / 2.0, angle_deg=135,
+                                        override_text=f"Φ{inner_d:.12g}")
+            self.add_dimension_linear((f_left, fv_cy + outer_d / 2), (f_right, fv_cy + outer_d / 2),
+                                      offset=10, override_text=f"{flange_thickness:.12g}")
 
         return {
             "part_type": "flange",

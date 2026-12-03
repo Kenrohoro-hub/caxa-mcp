@@ -15,16 +15,12 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 from mcp.server.fastmcp import FastMCP, Image
 
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-if CURRENT_DIR not in sys.path:
-    sys.path.insert(0, CURRENT_DIR)
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-try:
-    from .cad_engine import CADEngine
-    from .caxa_controller import CAXAController
-except ImportError:
-    from cad_engine import CADEngine
-    from caxa_controller import CAXAController
+from caxa_mcp import dxf_workflow
+from caxa_mcp.cad_engine import CADEngine
+from caxa_mcp.caxa_controller import CAXAController
 
 # Initialize FastMCP Server
 mcp = FastMCP("caxa-cad-server")
@@ -36,6 +32,7 @@ DEFAULT_DRAWING_PATH = os.path.join(_session_dir.name, "caxa_active_drawing.dxf"
 current_engine: Optional[CADEngine] = None
 active_dxf_path: str = DEFAULT_DRAWING_PATH
 controller = CAXAController()
+_pending_hole_edit: dxf_workflow.HoleEdit | None = None
 
 
 def _open_generated_file(source_path: str) -> Dict[str, Any]:
@@ -422,7 +419,7 @@ def caxa_capture_view() -> Image:
 @mcp.tool()
 def caxa_export_drawing(output_path: str) -> Dict[str, Any]:
     """
-    Save or export the current drawing to a specific destination path.
+    Save the MCP generation session as DXF; this does not read the CAXA window.
     """
     engine = _get_or_create_engine()
     abs_out = os.path.abspath(output_path)
@@ -433,13 +430,87 @@ def caxa_export_drawing(output_path: str) -> Dict[str, Any]:
     }
 
 
+@mcp.tool()
+def caxa_generate_flange_dxf(
+    output_path: str,
+    part_no: str,
+    material: str,
+    outer_d: float = 160.0,
+    inner_d: float = 50.0,
+    pcd: float = 120.0,
+    bolt_d: float = 10.0,
+    thickness: float = 20.0,
+    title: str = "法兰盘",
+) -> dict[str, Any]:
+    """Generate and verify a four-hole A3 flange DXF (millimeters, 1:1) without opening CAXA.
+
+    The output must be a new .dxf path in an existing directory. Layout failures do not scale the part.
+    """
+    return dxf_workflow.generate_flange_dxf(output_path, part_no, material, outer_d, inner_d,
+                                            pcd, bolt_d, thickness, title)
+
+
+@mcp.tool()
+def caxa_inspect_dxf(
+    file_path: str,
+    window: dxf_workflow.Window | None = None,
+    diameter: float | None = None,
+    layer: str | None = None,
+    text_contains: str | None = None,
+    offset: int = 0,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Read a DXF from disk without opening CAXA. Circle filters apply to model-space XY circles.
+
+    window is [[left, bottom], [right, top]] and tests circle centers. diameter is in drawing units.
+    Annotation text is searched independently in model space. Each result gives total and page counts.
+    """
+    return dxf_workflow.inspect_dxf(file_path, window, diameter, layer, text_contains, offset, limit)
+
+
+@mcp.tool()
+def caxa_preview_hole_resize(
+    file_path: str,
+    window: dxf_workflow.Window,
+    old_diameter: float,
+    new_diameter: float,
+    pattern_center: dxf_workflow.Point | None = None,
+    pcd: float | None = None,
+    layer: str | None = None,
+) -> dict[str, Any]:
+    """Preview a diameter change to exactly four equally spaced, standalone model-space XY circles.
+
+    Requires millimeters and a window [[left, bottom], [right, top]] around the circle centers.
+    If needed, provide pattern_center and pcd together to narrow the candidates. A non-unique or
+    locked result has no preview_id. This only reads the drawing and never updates annotations.
+    """
+    global _pending_hole_edit
+    _pending_hole_edit = None
+    _pending_hole_edit, result = dxf_workflow.preview_hole_resize(
+        file_path, window, old_diameter, new_diameter, pattern_center, pcd, layer,
+    )
+    return result
+
+
+@mcp.tool()
+def caxa_apply_hole_resize(preview_id: str, output_path: str) -> dict[str, Any]:
+    """Apply the latest preview in this session to a new .dxf path and verify by reading it back.
+
+    Never overwrites the source or an existing output. Annotations and related views are not changed.
+    If a reply is lost, inspect the intended output before deciding whether to try again.
+    """
+    global _pending_hole_edit
+    plan = _pending_hole_edit
+    if plan is None or plan.preview_id != preview_id:
+        raise ValueError("Preview ID is unavailable. Run caxa_preview_hole_resize in this session first.")
+    result = dxf_workflow.apply_hole_resize(plan, output_path)
+    _pending_hole_edit = None
+    return result
+
+
 def main():
     """Run the standard stdio service or print local setup information."""
-    if __package__:
-        from .cli import run
-    else:
-        sys.path.insert(0, os.path.dirname(CURRENT_DIR))
-        from caxa_mcp.cli import run
+    from caxa_mcp.cli import run
 
     raise SystemExit(run(controller, lambda: mcp.run(transport="stdio")))
 
