@@ -8,7 +8,7 @@ from caxa_mcp import exb_workflow as exb
 
 
 def circle(x, y, *, radius=5, entity_id=1, block_id=-5, layer="孔层"):
-    return NS(id=entity_id, block_id=block_id, kind="Circle", style=NS(layer_name=layer),
+    return NS(id=entity_id, block_id=block_id, kind="Circle", style=NS(layer_name=layer, layer_id=3),
               attributes=NS(hide_flag_raw=0),
               geometry=NS(center=(x, y, 0), radius=radius, x_axis=(1, 0, 0),
                           y_axis=(0, 1, 0), stored_axes=None))
@@ -25,14 +25,19 @@ def stored(*entities, diagnostics=(), unsupported=0):
 
 class ExbWorkflowTests(TestCase):
     def setUp(self):
-        scratch = self.enterContext(TemporaryDirectory(prefix="caxa-exb-test-"))
-        self.root = Path(scratch)
+        scratch = TemporaryDirectory(prefix="caxa-exb-test-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
         self.source = self.root / "原图.exb"
         self.source.write_bytes(b"a simulated EXB before editing")
         self.revision = exb._revision(self.source.read_bytes())
         self.out = self.root / "新图.exb"
-        self.enterContext(patch.object(exb, "_reader", return_value=NS(DEFAULT_MAX_FILE_BYTES=4096)))
-        self.decode = self.enterContext(patch.object(exb, "_decode"))
+        reader = patch.object(exb, "_reader", return_value=NS(DEFAULT_MAX_FILE_BYTES=4096))
+        decoder = patch.object(exb, "_decode")
+        reader.start()
+        self.addCleanup(reader.stop)
+        self.decode = decoder.start()
+        self.addCleanup(decoder.stop)
 
     def prepare(self, document, revision=None):
         self.decode.return_value = document
@@ -74,3 +79,57 @@ class ExbWorkflowTests(TestCase):
             exb.verify_hole_resize(plan)
         self.assertEqual(exb._revision(self.source.read_bytes()), self.revision)
         self.assertFalse(self.out.exists())
+
+    def test_readback_verifies_actual_geometry_and_flags_uncertain_old_note(self):
+        line = NS(block_id=-5, kind="Line", style=NS(layer_id=3),
+                  geometry=NS(start=(1, 2, 0), end=(4, 5, 0)))
+        note = NS(id=77, block_id=-5, kind="Text", geometry=NS(contents="4×%%c10 (not Ø100)"))
+        unrelated = circle(20, 20, entity_id=9)
+        original = self.source.read_bytes()
+        plan, _ = self.prepare(stored(circle(0, 0), unrelated, line, note))
+        work_bytes = b"a simulated EXB after CAXA edited it"
+        plan.working.write_bytes(work_bytes)
+        edited = circle(0, 0, radius=6.00000002, entity_id=5)
+        self.decode.return_value = stored(edited, circle(20, 20, radius=6), line, note)
+        with self.assertRaisesRegex(ValueError, "Another stored circle"):
+            exb.verify_hole_resize(plan)
+        line.geometry.end = (4, 6, 0)
+        self.decode.return_value = stored(edited, unrelated, line, note)
+        with self.assertRaisesRegex(ValueError, "basic geometry changed"):
+            exb.verify_hole_resize(plan)
+        self.assertFalse(self.out.exists())
+        line.geometry.end = (4, 5, 0)
+        verified = exb.verify_hole_resize(plan)
+        self.assertEqual(verified["targets"][0]["entity_id"], 5)
+        self.assertEqual(verified["targets"][0]["source_entity_id"], 1)
+        self.assertEqual(verified["unchanged_other_circles"], 1)
+        self.assertEqual(verified["verified_other_geometry_types"], ["Line"])
+        self.assertEqual(verified["possible_old_diameter_annotations"]["match_count"], 1)
+        self.assertFalse(verified["reopened_in_caxa"])
+        self.assertEqual(self.out.read_bytes(), work_bytes)
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_output_is_not_replaced_and_source_is_rechecked_before_publish(self):
+        plan, _ = self.prepare(stored(circle(0, 0)))
+        plan.working.write_bytes(b"an edited EXB working copy")
+
+        def appears_during_readback(_):
+            self.out.write_bytes(b"other workflow's file")
+            return stored(circle(0, 0, radius=6))
+
+        self.decode.side_effect = appears_during_readback
+        with self.assertRaises(FileExistsError):
+            exb.verify_hole_resize(plan)
+        self.assertEqual(self.out.read_bytes(), b"other workflow's file")
+        self.out.unlink()
+
+        def source_changes_during_readback(_):
+            self.source.write_bytes(b"source changed by another workflow")
+            return stored(circle(0, 0, radius=6))
+
+        self.decode.side_effect = source_changes_during_readback
+        with self.assertRaisesRegex(ValueError, "original EXB changed"):
+            exb.verify_hole_resize(plan)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(list(self.root.glob('.caxa-verified-*.exb')), [])
+        self.assertTrue(plan.working.exists())

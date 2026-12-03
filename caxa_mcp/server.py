@@ -574,8 +574,9 @@ def caxa_save_exb_working_copy(edit_id: str) -> dict[str, Any]:
 def caxa_verify_exb_hole_resize(edit_id: str) -> dict[str, Any]:
     """Read back a CAXA-saved working EXB and publish a verified copy at the planned new path.
 
-    Save the working copy in CAXA first. Checks the target and other stored circles, not annotations
-    or visual equivalence. Open the final output in CAXA separately for visual review.
+    Save the working copy in CAXA first. Checks stored circles and supported basic geometry. Flags
+    potential old diameter text but does not validate annotations or CAXA rendering. Open the final
+    output in CAXA separately for visual review.
     """
     global _pending_exb_edit
     result = exb_workflow.verify_hole_resize(_exb_edit(edit_id))

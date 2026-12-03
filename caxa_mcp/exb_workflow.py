@@ -3,9 +3,10 @@
 import hashlib
 import math
 import os
+import re
 import tempfile
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,14 @@ _ANNOTATION_DIAGNOSTICS = {
     "unsupported_dimension_semantics", "unsupported_symbol_semantics",
     "unsupported_part_number_semantics", "unsupported_bom_table_semantics",
 }
+_BASIC_GEOMETRY = {
+    "Point": ("point",), "Line": ("start", "end"), "Xline": ("point", "direction"),
+    "Arc": ("center", "radius", "x_axis", "y_axis", "sweep_angle", "stored_axes"),
+    "Ellipse": ("center", "x_axis", "y_axis", "major_radius", "minor_radius", "start_angle", "end_angle", "rotation"),
+    "Nurbs": ("plane", "degree", "type_raw", "planar_type_raw", "control_points", "knots"),
+    "Polyline": ("closed", "normal"),
+}
+_DIAMETER_TEXT = re.compile(r"(?:[ØøΦφ⌀]|%%c)\s*([0-9]+(?:[.,][0-9]+)?)", re.IGNORECASE)
 
 
 def _reader():
@@ -84,6 +93,7 @@ class Circle:
     entity_id: int
     block_id: int | None
     layer: str | None
+    layer_id: int
     center: tuple[float, float, float]
     radius: float
     x_axis: tuple[float, float, float]
@@ -91,9 +101,12 @@ class Circle:
     stored_axes: tuple | None
     hidden: int
 
-    def geometry_key(self) -> tuple:
-        return (self.block_id, self.layer, self.center, self.radius,
+    def placement(self) -> tuple:
+        return (self.block_id, self.layer, self.layer_id, self.center,
                 self.x_axis, self.y_axis, self.stored_axes, self.hidden)
+
+    def geometry_key(self) -> tuple:
+        return (*self.placement(), self.radius)
 
     def row(self, space_id: int) -> dict:
         return {"entity_id": self.entity_id, "space_id": space_id, "layer": self.layer,
@@ -101,7 +114,7 @@ class Circle:
 
 
 def _circles(document) -> list[Circle]:
-    return [Circle(i, e.id, e.block_id, e.style.layer_name, e.geometry.center, e.geometry.radius,
+    return [Circle(i, e.id, e.block_id, e.style.layer_name, e.style.layer_id, e.geometry.center, e.geometry.radius,
                    e.geometry.x_axis, e.geometry.y_axis, e.geometry.stored_axes,
                    e.attributes.hide_flag_raw)
             for i, e in enumerate(document.entities) if e.kind == "Circle"]
@@ -156,16 +169,51 @@ class HoleEdit:
     edit_id: str
     source: Path
     source_revision: str
+    source_size: int
     working: Path
     output: Path
     space_id: int
+    space_name: str
     targets: tuple[Circle, ...]
-    expected: Counter
+    other_circles: Counter
+    basic_geometry: Counter
+    old_diameter: float
     new_diameter: float
 
 
-def _geometry(document) -> Counter:
-    return Counter(circle.geometry_key() for circle in _circles(document))
+def _basic_geometry(document) -> Counter:
+    result: Counter = Counter()
+    for entity in document.entities:
+        fields = _BASIC_GEOMETRY.get(entity.kind)
+        if fields is None:
+            continue
+        g = entity.geometry
+        shape = tuple(getattr(g, key) for key in fields)
+        if entity.kind == "Polyline":
+            shape += (tuple((v.point, v.legacy_z, v.bulge, v.start_width, v.end_width) for v in g.vertices),)
+        result[(entity.block_id, entity.style.layer_id, entity.kind, shape)] += 1
+    return result
+
+
+def _annotation_hints(document, block_id: int, old_diameter: float) -> dict:
+    hints = []
+    total = 0
+    for entity in document.entities:
+        if entity.block_id != block_id:
+            continue
+        if entity.kind == "Text":
+            texts = (entity.geometry.contents,)
+        elif entity.kind == "Dimension":
+            texts = (text.value for text in entity.geometry.text_fields_stored)
+        else:
+            continue
+        for text in texts:
+            if any(_close(float(value.replace(",", ".")), old_diameter)
+                   for value in _DIAMETER_TEXT.findall(text)):
+                total += 1
+                if len(hints) < 12:
+                    hints.append({"entity_id": entity.id, "kind": entity.kind, "text": text[:180]})
+    return {"match_count": total, "items": hints}
 
 
 def _coverage_problem(document) -> str | None:
@@ -237,8 +285,9 @@ def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
             raise ValueError("The target is hidden or is not a standard planar circle.")
         targets.append(target)
     changed = {c.ordinal for c in targets}
-    expected = Counter((replace(c, radius=new_diameter / 2) if c.ordinal in changed else c).geometry_key()
-                       for c in circles)
+    other_circles = Counter(c.geometry_key() for c in circles if c.ordinal not in changed)
+    basic_geometry = _basic_geometry(document)
+    hints = _annotation_hints(document, space.block_id, old_diameter)
     working_directory = Path(tempfile.mkdtemp(prefix="caxa-exb-", dir=output.parent))
     working = working_directory / f"{working_directory.name}.exb"
     try:
@@ -248,17 +297,22 @@ def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
         working.unlink(missing_ok=True)
         working_directory.rmdir()
         raise
-    plan = HoleEdit(uuid4().hex, source, revision, working, output, space_id,
-                    tuple(targets), expected, new_diameter)
+    plan = HoleEdit(uuid4().hex, source, revision, len(data), working, output, space_id, space.name.value,
+                    tuple(targets), other_circles, basic_geometry, old_diameter, new_diameter)
     return plan, {"status": "working_copy_ready", "edit_id": plan.edit_id,
                   "source_path": str(source), "working_path": str(working), "output_path": str(output),
                   "space_name": space.name.value, "new_diameter": new_diameter, **_summary(document),
                   "targets": [_target_row(circle, space_id) for circle in targets],
-                  "annotation_status": "needs_review"}
+                  "annotation_status": "needs_review", "possible_old_diameter_annotations": hints}
 
 
 def _check_source(plan: HoleEdit) -> None:
-    if _revision(_read_bytes(plan.source)) != plan.source_revision:
+    digest = hashlib.sha256()
+    with plan.source.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size == plan.source_size:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    if digest.hexdigest() != plan.source_revision:
         raise ValueError("The original EXB changed after planning; the result was not published.")
 
 
@@ -293,12 +347,30 @@ def verify_hole_resize(plan: HoleEdit) -> dict:
         raise ValueError("The working copy has not changed on disk. Save it in CAXA before verifying.")
     document = _decode(data)
     _check_coverage(document)
-    if _geometry(document) != plan.expected:
-        raise ValueError("Stored circle geometry does not match the plan. No output was published.")
+    space = _spaces(document).get(plan.space_id)
+    if (space is None or space.name.value != plan.space_name
+            or space.block_id != plan.targets[0].block_id or space.current_ucs_id != 0):
+        raise ValueError("The saved drawing space changed. No output was published.")
+    remaining = _circles(document)
+    targets = []
+    for target in plan.targets:
+        found = [c for c in remaining if c.placement() == target.placement()
+                 and _close(c.radius * 2, plan.new_diameter)]
+        if len(found) != 1:
+            raise ValueError(f"Circle at {target.center[:2]} did not read back as the unique expected target.")
+        circle = found[0]
+        remaining.remove(circle)
+        targets.append({**circle.row(plan.space_id), "source_entity_id": target.entity_id})
+    if Counter(circle.geometry_key() for circle in remaining) != plan.other_circles:
+        raise ValueError("Another stored circle changed. No output was published.")
+    if _basic_geometry(document) != plan.basic_geometry:
+        raise ValueError("Other supported basic geometry changed. No output was published.")
+    result = {"status": "circles_verified", "source_path": str(plan.source),
+              "working_path": str(plan.working), "output_path": str(plan.output),
+              "output_revision": _revision(data), "unchanged_other_circles": len(remaining), "targets": targets,
+              "verified_other_geometry_types": sorted({key[2] for key in plan.basic_geometry}),
+              "annotation_status": "needs_review",
+              "possible_old_diameter_annotations": _annotation_hints(document, space.block_id, plan.old_diameter),
+              "reopened_in_caxa": False, **_summary(document)}
     _publish(data, plan.output, lambda: _check_source(plan))
-    return {"status": "circles_verified", "source_path": str(plan.source),
-            "working_path": str(plan.working), "output_path": str(plan.output),
-            "output_revision": _revision(data), "unchanged_other_circles": sum(plan.expected.values()) - len(plan.targets),
-            "targets": [replace(circle, radius=plan.new_diameter / 2).row(plan.space_id) for circle in plan.targets],
-            "annotation_status": "needs_review", "non_circle_geometry_status": "not_checked",
-            "reopened_in_caxa": False}
+    return result
