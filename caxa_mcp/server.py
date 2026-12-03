@@ -552,18 +552,33 @@ def caxa_prepare_exb_hole_resize(
     return result
 
 
+def _exb_edit(edit_id: str) -> exb_workflow.HoleEdit:
+    plan = _pending_exb_edit
+    if plan is None or plan.edit_id != edit_id:
+        raise ValueError("EXB edit ID is unavailable. Prepare a working copy in this MCP session first.")
+    return plan
+
+
+@mcp.tool()
+def caxa_save_exb_working_copy(edit_id: str) -> dict[str, Any]:
+    """Request Ctrl+S only if the planned working copy is the active CAXA drawing.
+
+    First complete the property edit in CAXA and leave the editor idle. A save request is not
+    proof of a completed save. Handle a format dialog in CAXA, then verify the file from disk.
+    """
+    working = exb_workflow.checked_working_copy(_exb_edit(edit_id))
+    return controller.request_working_exb_save(str(working))
+
+
 @mcp.tool()
 def caxa_verify_exb_hole_resize(edit_id: str) -> dict[str, Any]:
     """Read back a CAXA-saved working EXB and publish a verified copy at the planned new path.
 
     Save the working copy in CAXA first. Checks the target and other stored circles, not annotations
-    or visual equivalence. If requested, open the final output in CAXA separately for visual review.
+    or visual equivalence. Open the final output in CAXA separately for visual review.
     """
     global _pending_exb_edit
-    plan = _pending_exb_edit
-    if plan is None or plan.edit_id != edit_id:
-        raise ValueError("EXB edit ID is unavailable. Prepare a working copy in this MCP session first.")
-    result = exb_workflow.verify_hole_resize(plan)
+    result = exb_workflow.verify_hole_resize(_exb_edit(edit_id))
     _pending_exb_edit = None
     return result
 

@@ -6,6 +6,7 @@ file opening, command line / keyboard input simulation, and screen capture.
 
 import csv
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -85,17 +86,28 @@ class CAXAController:
             if os.path.isfile(path):
                 return os.path.abspath(path)
 
-        # Check Windows registry
-        for hkey in [winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER]:
+        registered_paths = []
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
             try:
-                k = winreg.OpenKey(hkey, r"Software\CAXA\CAXA CAD\23.0")
-                install_dir, _ = winreg.QueryValueEx(k, "InstallDir")
-                winreg.CloseKey(k)
-                candidate = os.path.join(install_dir, "Bin64", "CDRAFT_M.exe")
-                if os.path.isfile(candidate):
-                    return os.path.abspath(candidate)
-            except Exception:
-                pass
+                with winreg.OpenKey(hive, r"Software\CAXA\CAXA CAD") as root:
+                    for index in range(winreg.QueryInfoKey(root)[0]):
+                        name = winreg.EnumKey(root, index)
+                        match = re.fullmatch(r"v?(\d+(?:\.\d+)*)", name, re.IGNORECASE)
+                        if not match:
+                            continue
+                        try:
+                            with winreg.OpenKey(root, name) as key:
+                                install_dir, _ = winreg.QueryValueEx(key, "InstallDir")
+                        except OSError:
+                            continue
+                        candidate = os.path.join(os.path.expandvars(install_dir), "Bin64", "CDRAFT_M.exe")
+                        if os.path.isfile(candidate):
+                            version = tuple(map(int, match[1].split(".")))
+                            registered_paths.append((version, os.path.abspath(candidate)))
+            except OSError:
+                continue
+        if registered_paths:
+            return max(registered_paths)[1]
 
         # Fallback to first default path
         return self.DEFAULT_PATHS[0]
@@ -325,6 +337,26 @@ class CAXAController:
                 return result(False, "CAXA did not confirm the target drawing. Check for an import dialog or retry.")
             except WindowsError as exc:
                 return result(False, f"Windows could not open the drawing in CAXA: {exc}")
+
+    def request_working_exb_save(self, file_path: str) -> Dict[str, Any]:
+        """Request native Save only when the confirmed working drawing is active."""
+        with _desktop_operation():
+            hwnd = self.find_main_window()
+            if not hwnd:
+                raise RuntimeError("No accessible CAXA window. Open the EXB working copy in CAXA first.")
+
+            def matches() -> bool:
+                name = self._document_name(win32gui.GetWindowText(hwnd)).removesuffix("*")
+                return self._matches_path(name, file_path, accept_basename=True)
+
+            if not matches():
+                raise RuntimeError("The active CAXA drawing is not the prepared EXB working copy. Nothing was sent.")
+            if self._owned_dialog(hwnd) or not self._activate(hwnd):
+                raise RuntimeError("CAXA has a dialog or is not ready for input. Nothing was sent.")
+            if not matches() or self._owned_dialog(hwnd) or win32gui.GetForegroundWindow() != hwnd:
+                raise RuntimeError("The active drawing or window changed before Save. Nothing was sent.")
+            self._hotkey(ord("S"), (win32con.VK_CONTROL,))
+        return {"status": "save_requested", "working_path": file_path, "disk_save_verified": False}
 
     def _send_command(self, hwnd: int, command: str, press_enter: bool) -> bool:
         for char in command:

@@ -51,3 +51,32 @@ class WindowWorkflowTests(TestCase):
             self.assertNotEqual(source, first)
             self.assertEqual(first.read_bytes(), b"first")
             self.assertEqual(second.read_bytes(), b"second")
+
+    def test_exb_save_targets_only_the_confirmed_active_copy(self):
+        window = 123
+        controller = caxa_controller.CAXAController()
+        working = str(Path(r"C:\scratch\caxa-exb-unique.exb"))
+        with (
+            patch.object(controller, "find_main_window", return_value=window),
+            patch.object(controller, "_owned_dialog", return_value=None) as dialog,
+            patch.object(controller, "_activate", return_value=True),
+            patch.object(caxa_controller.win32gui, "GetForegroundWindow", return_value=window),
+            patch.object(caxa_controller.win32gui, "GetWindowText", return_value="CAXA - [real.exb]") as title,
+            patch.object(controller, "_hotkey") as hotkey,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "not the prepared"):
+                controller.request_working_exb_save(working)
+            title.side_effect = ["CAXA - [caxa-exb-unique.exb*]", "CAXA - [real.exb]"]
+            with self.assertRaisesRegex(RuntimeError, "changed before Save"):
+                controller.request_working_exb_save(working)
+            title.side_effect = None
+            title.return_value = "CAXA - [caxa-exb-unique.exb]"
+            dialog.return_value = 456
+            with self.assertRaisesRegex(RuntimeError, "has a dialog"):
+                controller.request_working_exb_save(working)
+            hotkey.assert_not_called()
+            dialog.return_value = None
+            receipt = controller.request_working_exb_save(working)
+            hotkey.assert_called_once_with(ord("S"), (caxa_controller.win32con.VK_CONTROL,))
+            self.assertEqual(receipt["status"], "save_requested")
+            self.assertFalse(receipt["disk_save_verified"])

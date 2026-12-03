@@ -262,6 +262,14 @@ def _check_source(plan: HoleEdit) -> None:
         raise ValueError("The original EXB changed after planning; the result was not published.")
 
 
+def checked_working_copy(plan: HoleEdit) -> Path:
+    _check_source(plan)
+    path = plan.working
+    if not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+        raise ValueError("The working EXB is missing or has been redirected. Nothing was written.")
+    return path
+
+
 def _publish(data: bytes, output: Path, before_publish) -> None:
     fd, name = tempfile.mkstemp(prefix=".caxa-verified-", suffix=".exb", dir=output.parent)
     staged = Path(name)
@@ -280,8 +288,7 @@ def _publish(data: bytes, output: Path, before_publish) -> None:
 
 def verify_hole_resize(plan: HoleEdit) -> dict:
     _output_path(str(plan.output))
-    _check_source(plan)
-    data = _read_bytes(plan.working)
+    data = _read_bytes(checked_working_copy(plan))
     if _revision(data) == plan.source_revision:
         raise ValueError("The working copy has not changed on disk. Save it in CAXA before verifying.")
     document = _decode(data)

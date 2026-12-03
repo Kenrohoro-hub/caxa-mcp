@@ -63,3 +63,14 @@ class ExbWorkflowTests(TestCase):
             self.prepare(stored(circle(0, 0)), revision="outdated")
         self.decode.assert_not_called()
         self.assertEqual(set(self.root.iterdir()), {self.source})
+
+    def test_redirected_working_copy_cannot_be_saved_or_published(self):
+        plan, _ = self.prepare(stored(circle(0, 0)))
+        plan.working.unlink()
+        plan.working.hardlink_to(self.source)
+        with self.assertRaisesRegex(ValueError, "redirected"):
+            exb.checked_working_copy(plan)
+        with self.assertRaisesRegex(ValueError, "redirected"):
+            exb.verify_hole_resize(plan)
+        self.assertEqual(exb._revision(self.source.read_bytes()), self.revision)
+        self.assertFalse(self.out.exists())
