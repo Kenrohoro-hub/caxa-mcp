@@ -5,7 +5,8 @@
 ### 当前状态
 
 - **已接通的部分：**独立原生 MCP 入口已能经真实 stdio 客户端列出两项测试工具、检查 CAXA 进程和拒绝无效修改指令。原有入口仍列出原来的 11 项工具。Windows 管道收发与超时不重发行为已用测试对端验证；这不是 CAXA 插件回执。
-- **本机开发环境尚未安装：**采用由电子图板宿主加载 CRX 的路线，不要求关闭宿主后离线写 EXB。本机已装 VC++ 2010 的 x86/x64 运行库；未找到 v100 x64 编译器、MFC 10 开发文件或 C++ 工程所需的 `Microsoft.Cpp.Default.props`，上次预检报 `MSB4019`。已检查的微软旧试用版直链未返回安装盘。下一步是从[微软订阅下载](https://my.visualstudio.com/downloads)取得 `Visual Studio Professional 2010` 完整安装介质，或使用已有的微软原版介质；不是 SP1 更新包。取得后安装 C++ 的 x64/MFC 组件并实际编译。
+- **VS2015 试编（2026-12-03）：**用微软 VS2015 Update 3 的 v140 x64 编译器（`19.00.24210`）和链接器，按 `Hello1140.vcxproj` 的 Release/x64 设置直接编译、链接未经修改的官方 `Hello1` 源码和资源，生成了 19,456 字节的 x64 CRX，导出 `crxrxEntryPoint`。本机试件 `build/experiments/v140/Hello1-v140.crx` 依赖 `mfc140u.dll`、`VCRUNTIME140.dll`；本机电子图板进程和随附的预编译 `Hello1.crx` 使用 `mfc100u.dll`、`MSVCR100.dll`。[微软要求动态 MFC 扩展与宿主使用同版 MFC](https://learn.microsoft.com/zh-cn/cpp/build/extension-dlls)。本项目原样的 `native/bridge.cpp` 用 v140 做编译检查，在 VC10/MFC 10 版本检查处报 `C1189`；没有绕过检查，也没有把试件加载到电子图板。
+- **当前构建选择：**保留本项目的 v100 x64 目标。本机只有 VC++ 2010 运行库，未找到编译器、MFC 10 开发文件及配套的 C++ 工程支持；此前 MSBuild 预检缺少 `Microsoft.Cpp.Default.props`（`MSB4019`），与上述 v140 试编是两件事。可以在已有 VC2010 x64/MFC 10 开发环境的 Windows 机器上编译，再把插件带回绘图电脑；若在本机搭建，可从[微软订阅下载](https://my.visualstudio.com/downloads)取得完整的 VS2010 Professional 原版介质，或使用已有原盘。单装运行库或 SP1 更新包不能替代开发组件。
 - **源码已写、宿主待验：**见[原生测试使用说明](../native/README.md)。上次检测到宿主进程，插件未接通；尚无本项目 `.crx`，未验证测试 EXB。编译后在空闲的 CAXA 中加载、测量并重开测试图；不修改生产图纸。现有测试会显示测试图，不代表已验证全程不切换窗口。
 - **五轮升级：0/5。** 先通过首版真实验收，再逐轮根据实际使用问题和成熟开源实现选改进、实施、重新验收，记录具体收益。开发中的修正或预检查不算一轮。
 
