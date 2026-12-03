@@ -534,18 +534,20 @@ def caxa_prepare_exb_hole_resize(
     centers: list[exb_workflow.Point],
     old_diameter: float,
     new_diameter: float,
+    source_revision: str,
     space_id: int | None = None,
     layer: str | None = None,
 ) -> dict[str, Any]:
     """Prepare a native EXB working copy for one to four explicitly identified circles.
 
-    Use stored [x, y] centers from caxa_inspect_exb and a new output path. Open only working_path
+    Pass the revision and stored [x, y] centers from caxa_inspect_exb, and a new output path.
+    Open only working_path
     in CAXA, confirm each circle in the named space and edit its diameter in CAXA. This tool does
     not change geometry or launch CAXA. The original and final path are not written.
     """
     global _pending_exb_edit
     _pending_exb_edit, result = exb_workflow.prepare_hole_resize(
-        file_path, output_path, centers, old_diameter, new_diameter, space_id, layer,
+        file_path, output_path, centers, old_diameter, new_diameter, source_revision, space_id, layer,
     )
     return result
 

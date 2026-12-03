@@ -12,6 +12,11 @@ from uuid import uuid4
 Point = tuple[float, float]
 Window = tuple[Point, Point]
 _TOLERANCE = 1e-6
+# These diagnostics concern already decoded annotation entities, not missing circle records.
+_ANNOTATION_DIAGNOSTICS = {
+    "unsupported_dimension_semantics", "unsupported_symbol_semantics",
+    "unsupported_part_number_semantics", "unsupported_bom_table_semantics",
+}
 
 
 def _reader():
@@ -110,6 +115,7 @@ def _summary(document) -> dict:
     return {"reader_profile": document.profile, "product_build": document.file_info.product_build.value,
             "reader_complete": document.report.complete,
             "unsupported_entity_count": document.report.unsupported_entity_count,
+            "circle_edit_coverage": _coverage_problem(document) is None,
             "diagnostics": dict(Counter(d.code for d in document.report.diagnostics)),
             "units": document.units, "coordinate_system": document.coordinate_system}
 
@@ -162,17 +168,41 @@ def _geometry(document) -> Counter:
     return Counter(circle.geometry_key() for circle in _circles(document))
 
 
+def _coverage_problem(document) -> str | None:
+    if not document.space_context.complete or not document.styles.complete:
+        return "drawing spaces or layers are incomplete"
+    if document.report.unsupported_entity_count:
+        return "the drawing contains unreadable entities"
+    diagnostics = {item.code for item in document.report.diagnostics}
+    if unknown := diagnostics - _ANNOTATION_DIAGNOSTICS:
+        return ", ".join(sorted(unknown))
+    if not document.report.complete and not diagnostics:
+        return "the read was incomplete without a known annotation diagnostic"
+    return None
+
+
 def _check_coverage(document) -> None:
-    if not document.report.complete:
-        raise ValueError("The EXB read is incomplete. Inspect the file diagnostics before preparing an edit.")
+    if problem := _coverage_problem(document):
+        raise ValueError(f"Cannot verify all stored circles in this EXB: {problem}.")
+
+
+def _same_center(center: tuple[float, float, float], point: Point) -> bool:
+    return _close(center[0], point[0]) and _close(center[1], point[1])
+
+
+def _target_row(circle: Circle, space_id: int) -> dict:
+    x, y, _ = circle.center
+    r = circle.radius
+    return {**circle.row(space_id),
+            "perimeter_points": [(x + r, y), (x, y + r), (x - r, y), (x, y - r)]}
 
 
 def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
-                        old_diameter: float, new_diameter: float, space_id: int | None = None,
-                        layer: str | None = None) -> tuple[HoleEdit, dict]:
+                        old_diameter: float, new_diameter: float, source_revision: str,
+                        space_id: int | None = None, layer: str | None = None) -> tuple[HoleEdit, dict]:
     _diameter(old_diameter)
     _diameter(new_diameter)
-    if not 1 <= len(centers) <= 4 or not all(math.isfinite(n) for point in centers for n in point):
+    if not 1 <= len(centers) <= 4 or any(len(p) != 2 or not all(map(math.isfinite, p)) for p in centers):
         raise ValueError("Supply one to four finite [x, y] circle centers from the selected EXB space.")
     if _close(old_diameter, new_diameter):
         raise ValueError("The new diameter must differ from the old diameter.")
@@ -180,6 +210,8 @@ def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
     output = _output_path(output_path)
     data = _read_bytes(source)
     revision = _revision(data)
+    if revision != source_revision:
+        raise ValueError("The source EXB changed since inspection. Inspect it again before planning.")
     document = _decode(data)
     _check_coverage(document)
     spaces = _spaces(document)
@@ -188,15 +220,19 @@ def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
     if space_id not in spaces:
         raise ValueError("Choose a space_id returned by caxa_inspect_exb.")
     space = spaces[space_id]
+    if space.current_ucs_id != 0:
+        raise ValueError("This space uses a non-default coordinate system; positional selection is not qualified.")
     circles = _circles(document)
     sheet = [circle for circle in circles if circle.block_id == space.block_id]
     targets = []
-    for x, y in centers:
-        matches = [c for c in sheet if _close(c.center[0], x) and _close(c.center[1], y)
-                   and _close(c.radius * 2, old_diameter) and (layer is None or c.layer == layer)]
-        if len(matches) != 1 or matches[0] in targets:
-            raise ValueError(f"Center [{x}, {y}] does not identify one distinct circle of the old diameter.")
+    for point in centers:
+        nearby = [c for c in sheet if _same_center(c.center, point)]
+        matches = [c for c in nearby if _close(c.radius * 2, old_diameter)]
+        if len(matches) != 1 or matches[0] in targets or (layer is not None and matches[0].layer != layer):
+            raise ValueError(f"Center {point} does not identify one distinct circle of the old diameter.")
         target = matches[0]
+        if any(c != target and _close(c.radius * 2, new_diameter) for c in nearby):
+            raise ValueError(f"The new diameter would overlap another circle at {point}.")
         if target.hidden or target.stored_axes is not None or not _close(target.center[2], 0):
             raise ValueError("The target is hidden or is not a standard planar circle.")
         targets.append(target)
@@ -216,9 +252,9 @@ def prepare_hole_resize(file_path: str, output_path: str, centers: list[Point],
                     tuple(targets), expected, new_diameter)
     return plan, {"status": "working_copy_ready", "edit_id": plan.edit_id,
                   "source_path": str(source), "working_path": str(working), "output_path": str(output),
-                  "space_name": space.name.value, "units": document.units, "new_diameter": new_diameter,
-                  "targets": [circle.row(space_id) for circle in targets],
-                  "annotation_status": "needs_review", "reader_complete": document.report.complete}
+                  "space_name": space.name.value, "new_diameter": new_diameter, **_summary(document),
+                  "targets": [_target_row(circle, space_id) for circle in targets],
+                  "annotation_status": "needs_review"}
 
 
 def _check_source(plan: HoleEdit) -> None:
