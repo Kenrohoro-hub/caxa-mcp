@@ -15,6 +15,8 @@ def _launcher():
         entry = entry.with_suffix(".exe")
     if entry.name.lower() == "caxa-mcp.exe" and entry.is_file():
         return [entry.as_posix()]
+    if entry.name == "server.py" and entry.is_file():
+        return [Path(sys.executable).as_posix(), "-B", "-u", entry.as_posix()]
     return [Path(sys.executable).as_posix(), "-m", "caxa_mcp.server"]
 
 

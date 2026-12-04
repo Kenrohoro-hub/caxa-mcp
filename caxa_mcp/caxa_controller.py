@@ -48,42 +48,15 @@ def _desktop_operation():
 class CAXAController:
     """Controls CAXA CAD on Windows."""
 
-    DEFAULT_PATHS = [
-        r"E:\CAXA\caxa\2023\Bin64\CDRAFT_M.exe",
-        r"C:\CAXA\caxa\2023\Bin64\CDRAFT_M.exe",
-        r"D:\CAXA\caxa\2023\Bin64\CDRAFT_M.exe",
-    ]
-
     def __init__(self, caxa_path: Optional[str] = None):
         self.caxa_path = self._resolve_caxa_path(caxa_path)
 
     def _resolve_caxa_path(self, override_path: Optional[str]) -> str:
-        """Resolve the executable path of CAXA 电子图板."""
-        if override_path and os.path.isfile(override_path):
-            return os.path.abspath(override_path)
-
-        env_path = os.environ.get("CAXA_PATH")
-        if env_path and os.path.isfile(env_path):
-            return os.path.abspath(env_path)
-
-        executable = shutil.which("CDRAFT_M.exe")
-        if executable:
-            return os.path.abspath(executable)
-
-        app_key = r"Software\Microsoft\Windows\CurrentVersion\App Paths\CDRAFT_M.exe"
-        for hkey in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-            try:
-                with winreg.OpenKey(hkey, app_key) as key:
-                    registered, _ = winreg.QueryValueEx(key, None)
-                registered = os.path.expandvars(registered.strip('"'))
-                if os.path.isfile(registered):
-                    return os.path.abspath(registered)
-            except OSError:
-                pass
-
-        # Check default paths
-        for path in self.DEFAULT_PATHS:
-            if os.path.isfile(path):
+        """Resolve the executable path of CAXA."""
+        default = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
+                               "CAXA", "CAXA CAD", "2027", "Bin", "CDRAFT_M.exe")
+        for path in (override_path, os.environ.get("CAXA_PATH"), default):
+            if path and os.path.isfile(path):
                 return os.path.abspath(path)
 
         registered_paths = []
@@ -100,20 +73,32 @@ class CAXAController:
                                 install_dir, _ = winreg.QueryValueEx(key, "InstallDir")
                         except OSError:
                             continue
-                        candidate = os.path.join(os.path.expandvars(install_dir), "Bin64", "CDRAFT_M.exe")
-                        if os.path.isfile(candidate):
-                            version = tuple(map(int, match[1].split(".")))
-                            registered_paths.append((version, os.path.abspath(candidate)))
+                        for folder in ("Bin", "Bin64"):
+                            candidate = os.path.join(os.path.expandvars(install_dir), folder, "CDRAFT_M.exe")
+                            if os.path.isfile(candidate):
+                                version = tuple(map(int, match[1].split(".")))
+                                registered_paths.append((version, os.path.abspath(candidate)))
+                                break
             except OSError:
                 continue
         if registered_paths:
             return max(registered_paths)[1]
 
-        # Fallback to first default path
-        return self.DEFAULT_PATHS[0]
+        app_key = r"Software\Microsoft\Windows\CurrentVersion\App Paths\CDRAFT_M.exe"
+        for hkey in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hkey, app_key) as key:
+                    registered, _ = winreg.QueryValueEx(key, None)
+                registered = os.path.expandvars(registered.strip('"'))
+                if os.path.isfile(registered):
+                    return os.path.abspath(registered)
+            except OSError:
+                pass
 
-    def get_caxa_pids(self) -> list[int]:
-        """Get Windows process IDs for the configured CAXA executable."""
+        return shutil.which("CDRAFT_M.exe") or default
+
+    def matching_processes(self) -> tuple[list[int], bool]:
+        """Return PIDs whose executable matches the configured path and flag unverified candidates."""
         executable = os.path.basename(self.caxa_path)
         try:
             output = subprocess.check_output(
@@ -122,12 +107,28 @@ class CAXAController:
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except (OSError, subprocess.SubprocessError):
-            return []
-        return [
-            int(row[1])
-            for row in csv.reader(output.splitlines())
-            if len(row) > 1 and row[0].casefold() == executable.casefold() and row[1].isdigit()
-        ]
+            return [], True
+        expected = os.path.normcase(os.path.realpath(self.caxa_path))
+        pids, unverified = [], False
+        for row in csv.reader(output.splitlines()):
+            if len(row) <= 1 or row[0].casefold() != executable.casefold() or not row[1].isdigit():
+                continue
+            pid = int(row[1])
+            try:
+                handle = win32api.OpenProcess(0x1000, False, pid)
+                try:
+                    actual = win32process.GetModuleFileNameEx(handle, 0)
+                finally:
+                    handle.Close()
+            except WindowsError:
+                unverified = True
+                continue
+            if os.path.normcase(os.path.realpath(actual)) == expected:
+                pids.append(pid)
+        return pids, unverified
+
+    def get_caxa_pids(self) -> list[int]:
+        return self.matching_processes()[0]
 
     def is_running(self) -> bool:
         return bool(self.get_caxa_pids())
@@ -200,8 +201,10 @@ class CAXAController:
 
     def launch(self, wait_seconds: float = 10.0) -> Dict[str, Any]:
         with _desktop_operation():
-            pids = self.get_caxa_pids()
+            pids, unverified = self.matching_processes()
             if not pids:
+                if unverified:
+                    raise RuntimeError("Cannot verify the running CAXA process; no new instance was started.")
                 pids = [self._start().pid]
             hwnd = self._wait_for(lambda: self.find_main_window(pids), wait_seconds)
             if hwnd:
@@ -289,7 +292,7 @@ class CAXAController:
             raise FileNotFoundError(f"Drawing file not found: {path}")
 
         with _desktop_operation():
-            pids = self.get_caxa_pids()
+            pids, unverified = self.matching_processes()
             hwnd = self.find_main_window(pids)
             reused = bool(pids)
 
@@ -304,6 +307,8 @@ class CAXAController:
                     **({"error": error} if error else {}),
                 }
 
+            if not reused and unverified:
+                return result(False, "Cannot verify the running CAXA process; no new instance was started.")
             try:
                 if reused:
                     if not hwnd:

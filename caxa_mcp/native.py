@@ -1,6 +1,5 @@
 """Isolated first-stage CRX service. No DXF fallback and no arbitrary CAD commands."""
 import json
-import os
 from pathlib import Path
 import sys
 import time
@@ -11,7 +10,6 @@ import pywintypes
 import win32api
 import win32file
 import win32pipe
-import win32process
 from mcp.server.fastmcp import FastMCP
 
 from .caxa_controller import CAXAController
@@ -28,25 +26,20 @@ def _key(value):
 
 
 def _host():
-    default = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / 'CAXA/CAXA CAD/2020/Bin64/CDRAFT_M.exe'
-    path = Path(os.environ.get('CAXA_PATH') or default)
+    controller = CAXAController()
+    path = Path(controller.caxa_path)
     installed = path.is_file() and path.name.lower() == 'cdraft_m.exe'
     base = dict(installed=installed, host_running=False, plugin_connected=False, executable=str(path))
     if not installed:
         return {**base, 'state': 'installation_not_found'}
-    pids, unidentified = [], []
-    for pid in CAXAController(str(path)).get_caxa_pids():
-        try:
-            proc = win32api.OpenProcess(0x1000, False, pid)
-            try:
-                actual = win32process.GetModuleFileNameEx(proc, 0)
-            finally:
-                proc.Close()
-            if os.path.normcase(os.path.realpath(actual)) == os.path.normcase(os.path.realpath(path)):
-                pids.append(pid)
-        except pywintypes.error:
-            unidentified.append(pid)
-    if unidentified or len(pids) > 1:
+    try:
+        major = win32api.GetFileVersionInfo(str(path), '\\')['FileVersionMS'] >> 16
+    except pywintypes.error:
+        return {**base, 'state': 'host_version_unverified'}
+    if major != 27:
+        return {**base, 'state': 'unsupported_host_version', 'file_major_version': major}
+    pids, unverified = controller.matching_processes()
+    if unverified or len(pids) > 1:
         return {**base, 'state': 'host_not_unique_or_unverified', 'host_running': bool(pids) or None}
     return {**base, 'host_running': bool(pids), 'pid': pids[0] if pids else None,
             'state': 'host_found' if pids else 'host_not_running'}

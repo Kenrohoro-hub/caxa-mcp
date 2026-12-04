@@ -3,7 +3,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
   <img src="https://img.shields.io/badge/Protocol-MCP%20Standard-8A2BE2?style=for-the-badge" alt="MCP" />
-  <img src="https://img.shields.io/badge/CAD-CAXA%202023-blue?style=for-the-badge" alt="CAXA" />
+  <img src="https://img.shields.io/badge/CAD-CAXA%202027-blue?style=for-the-badge" alt="CAXA" />
   <img src="https://img.shields.io/badge/Standard-GB%2FT%2014665-green?style=for-the-badge" alt="GB Standard" />
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="License" />
 </p>
@@ -17,7 +17,7 @@
 
 ## 📸 效果展示 (Showcase)
 
-以下全套 12 个机械零件图纸（A1 图幅 841×594 mm，含标准图框、国标标题栏、技术要求、45°剖面线、尺寸与公差标注）**全部由 AI 通过 CAXA-MCP 自动化绘制生成并在 CAXA CAD 2023 中无缝展示**：
+以下全套 12 个机械零件图纸（A1 图幅 841×594 mm，含标准图框、国标标题栏、技术要求、45°剖面线、尺寸与公差标注）**由 CAXA-MCP 自动化绘制**（历史展示图）：
 
 ![CAXA MCP Showcase](docs/exp1_preview.png)
 
@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。**EXB** 由 `ezexb` 读取、定位和读回核验，由 CAXA 编辑并原生保存，始终使用副本。项目不依赖 CRX、VC2010 或 CAXA 插件，不提供可用于生产图纸的离线 EXB 二进制写回。
+> **DXF** 可离线出图和改图。常用 **EXB** 流程由 `ezexb` 读取、定位和核验，由 CAXA 编辑并原生保存工作副本，不依赖 CRX。独立的 [CAXA 2027 CRX 试验入口](native/README.md)只验证新建 EXB，不替代常用工具；不提供生产图纸的离线 EXB 二进制写回。
 
 ```mermaid
 graph TD
@@ -88,13 +88,20 @@ $CaxaMcp = Join-Path (uv tool dir --bin) 'caxa-mcp.exe'
 & $CaxaMcp --check
 ```
 
-如果 CAXA 装在自定义目录，可以先在当前 PowerShell 中设置 `$env:CAXA_PATH` 为 `CDRAFT_M.exe` 的绝对路径，再执行 `--check` 或生成客户端配置。配置输出会带上找到的 CAXA 路径。
+本地开发版优先使用标准目录下的 CAXA 电子图板 2027，也支持从安装信息定位。若同机装有多个版本，给 MCP 的 `CAXA_PATH` 填入 2027 的 `Bin/CDRAFT_M.exe` 绝对路径；不会把其他版本的同名进程当成目标。
 
 本地开发可在仓库内运行 `python -m pip install -e .`。运行需要渲染图纸的示例时安装 `python -m pip install -e ".[examples]"`。
 
 ## 接入客户端
 
-配置中的 `command` 建议填写 `caxa-mcp.exe` 的绝对路径。客户端启动它时无需指定仓库目录或某个 IDE 的 Python 环境。
+已安装的发行版可用 `caxa-mcp.exe`。本地开发版应使用项目源码入口，避免启动虚拟环境里旧的同名发行版。在项目根目录运行：
+
+```powershell
+& .\.venv\Scripts\python.exe .\server.py --check
+& .\.venv\Scripts\python.exe .\server.py --config codex
+```
+
+生成的本地配置包含 Python、项目 `server.py` 与找到的图板路径，可从其他工作目录启动。其他客户端替换 `--config` 后的名称。
 
 | 客户端 | 生成配置 | 应用方式 |
 | :--- | :--- | :--- |
@@ -108,7 +115,9 @@ codex mcp add caxa -- "$CaxaMcp"
 claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 ```
 
-如果 CAXA 需要自定义路径，用上表生成的配置，或在客户端给服务添加 `CAXA_PATH` 环境变量。重新连接后可调用 `caxa_status` 检查 CAXA 安装状态。
+更新配置后重新连接 MCP；仍显示旧版路径时，先重启客户端再调用 `caxa_status`。如果 2027 首次启动弹出“新建”模板选择，先在图板中取消或完成选择，工具不会替你处理弹窗。
+
+**2027 桌面验证：**用新 MCP 连接启动图板，生成带圆的临时 DXF，在真实 2027 窗口打开并截图。这不等于 CRX 已加载，也不等于任意已有图纸已验证。
 
 各客户端有独立的绘图会话和临时 DXF，窗口操作会在同一个 Windows 会话内依次执行。CAXA 窗口和当前查看的图纸由各客户端共用。仅支持远程 MCP 地址的客户端无法直接启动 Windows 本机的 stdio 服务。
 
@@ -119,7 +128,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | 工具名 | 说明 | 核心参数 |
 | :--- | :--- | :--- |
 | `caxa_status` | 检查本机 CAXA 安装状态、进程运行状态与窗口标题 | 无 |
-| `caxa_launch` | 启动 CAXA CAD 2023 或将其窗口置顶激活 | 无 |
+| `caxa_launch` | 启动配置的 CAXA 电子图板，或激活它的窗口 | 无 |
 | `caxa_create_drawing` | 新建一张带有 GB 标准图框与标题栏的全新图纸 | `paper_size` (A0~A4), `title`, `part_no`, `material`, `scale_text` |
 | `caxa_draw_primitives` | 批量绘制几何图元（直线、圆、圆弧、矩形、多段线、文字等） | `primitives` (图元列表), `auto_save` |
 | `caxa_draw_dimension` | 绘制标准机械尺寸标注（线性尺寸、直径尺寸、半径尺寸） | `dim_type` (HORIZONTAL/VERTICAL/ALIGNED/DIAMETER/RADIUS), `points` |
@@ -173,8 +182,8 @@ uv pip install --python .\.venv\Scripts\python.exe -e '.[exb]'
 
 - `circles_verified` 表示从副本读回核对了目标圆、其他存储圆及结果列出的基本几何类型，不表示标注、块实例、样式、剖视等都已核对。`possible_old_diameter_annotations` 是对部分旧孔径文字的提示，结果为空也不能跳过复核。程序不会自动替你改标注。
 - 如果 CAXA 保存成 `ezexb` 不支持的图纸版本，保留工作副本并在 CAXA 中选择能读取的 **原生 EXB** 版本另存，仍用该工作副本路径核验。不要把试验文件覆盖到源图。没有通过核验不会产生最终交付文件；可先检查或保留 `working_path` 中的手动结果。每个 MCP 连接只保留最近一次计划。关闭工作副本后，可清理其所在的独立 `caxa-exb-*` 文件夹。
-- 可复现的桌面验收图：CAXA 2020 自带的 `Samples/Mng/Pic8.exb`。本机此版本在 `Paper1`（`space_id=-7`）的 `0层` 中，区域 `[[-300,110],[-75,215]]` 恰有四个 Ø10 目标圆，区域 `[[-300,-155],[-75,-60]]` 恰有四个 Ø10 干扰圆。先用 `caxa_inspect_exb` 核对数量和最新版 `revision`，只修改前一区域的四个圆；用 CAXA 原生保存并重开后，分别确认四个 Ø12 和四个 Ø10。样图仅用作原件，不要直接打开它来编辑。
-- 已核验：本机样图的读取、定位和通过真实 MCP 的读盘校验。文件实验在一个 CAXA 10.0 格式样图副本中把四个圆从 Ø16 改为 Ø18.25，确认一个同径干扰圆仍为 Ø16，源文件未变；这不是 CAXA 界面实测。**CAXA 2020 界面选孔、保存并重开仍待在可操作桌面上验收；离线写回实验没有加入工具。**
+- 可复现的桌面验收图：CAXA 2027 自带的 `Samples/Mng/Pic8.exb`。只读核对确认该样图在 `Paper1`（`space_id=-7`）的 `0层` 中，区域 `[[-300,110],[-75,215]]` 恰有四个 Ø10 目标圆，区域 `[[-300,-155],[-75,-60]]` 恰有四个 Ø10 干扰圆。先用 `caxa_inspect_exb` 核对数量和最新版 `revision`，只修改前一区域的四个圆；用 CAXA 原生保存并重开后，分别确认四个 Ø12 和四个 Ø10。样图仅用作原件，不要直接打开它来编辑。
+- 此样图的两组圆已从磁盘读取核对；**在 2027 界面选孔、原生保存并重开尚未验收**。常用的桌面 DXF 验证和 CRX 试验均不能替代这项验证。
 
 ## 💡 使用示例 (Examples)
 

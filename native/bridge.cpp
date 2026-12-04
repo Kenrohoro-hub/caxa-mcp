@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 #pragma comment(lib, "advapi32.lib")
-#if !defined(_M_X64) || _MSC_VER != 1600 || _MFC_VER != 0x0A00
-#error This CAXA 2020 probe requires VC10 x64 and MFC 10.
+#if !defined(_M_X64) || _MSC_VER < 1920 || _MSC_VER >= 1930 || !defined(_AFXDLL)
+#error This CAXA 2027 probe requires MSVC v142 x64 and shared MFC.
 #endif
 
 std::string run_circle_probe(const std::string& key);

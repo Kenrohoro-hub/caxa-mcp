@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations"><ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration></ItemGroup>
-  <PropertyGroup Label="Globals"><ProjectGuid>{32C03F78-2299-4658-B09C-9B0801F3E7A7}</ProjectGuid><Keyword>MFCProj</Keyword><RootNamespace>CaxaNativeProbe</RootNamespace></PropertyGroup>
+  <PropertyGroup Label="Globals"><ProjectGuid>{32C03F78-2299-4658-B09C-9B0801F3E7A7}</ProjectGuid><Keyword>MFCProj</Keyword><RootNamespace>CaxaNativeProbe</RootNamespace><WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion></PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
-  <PropertyGroup Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><PlatformToolset>v100</PlatformToolset><CharacterSet>Unicode</CharacterSet><UseOfMfc>Dynamic</UseOfMfc><UseDebugLibraries>false</UseDebugLibraries></PropertyGroup>
+  <PropertyGroup Label="Configuration"><ConfigurationType>DynamicLibrary</ConfigurationType><PlatformToolset>v142</PlatformToolset><CharacterSet>Unicode</CharacterSet><UseOfMfc>Dynamic</UseOfMfc><UseDebugLibraries>false</UseDebugLibraries></PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
-  <PropertyGroup><ExampleDir>$(CaxaCrxSdk)\ObjectCRX_Samples\Chapter01_HelloWorld\Hello1</ExampleDir><OutDir>$(MSBuildThisFileDirectory)..\build\native\</OutDir><IntDir>$(OutDir)obj\</IntDir><TargetName>CaxaNativeProbe</TargetName><TargetExt>.crx</TargetExt></PropertyGroup>
+  <PropertyGroup><ExampleDir>$(CaxaCrxSdk)\ObjectCRX_Samples\Chapter01_HelloWorld\Hello1</ExampleDir><OutDir>$(MSBuildThisFileDirectory)..\build\native-2027\</OutDir><IntDir>$(OutDir)obj\</IntDir><TargetName>CaxaNativeProbe</TargetName><TargetExt>.crx</TargetExt></PropertyGroup>
   <ItemDefinitionGroup>
-    <ClCompile><AdditionalIncludeDirectories>$(ExampleDir);$(CaxaCrxSdk)\Inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><PreprocessorDefinitions>_WINDOWS;_WIN64;_AFXEXT;_CCRXAPP;NDEBUG;_WIN32_WINNT=0x0600;WINVER=0x0600;%(PreprocessorDefinitions)</PreprocessorDefinitions><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>
+    <ClCompile><AdditionalIncludeDirectories>$(ExampleDir);$(CaxaCrxSdk)\Inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories><PreprocessorDefinitions>_WINDOWS;_WIN64;_AFXEXT;_CCRXAPP;NDEBUG;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions><RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling></ClCompile>
     <Link><AdditionalLibraryDirectories>$(CaxaCrxSdk)\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories><AdditionalDependencies>Crx.lib;CrxDb.lib;CrxEdApi.lib;CrxGe.lib;CrxGi.lib;CrxUi.lib;CrxSpt.lib;%(AdditionalDependencies)</AdditionalDependencies><SubSystem>Windows</SubSystem><TargetMachine>MachineX64</TargetMachine></Link>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="$(ExampleDir)\Hello1.cpp" /><ClCompile Include="bridge.cpp" /><ClCompile Include="circle_probe.cpp" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="ProbeToolchain" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('$(ExampleDir)\StdAfx.h') Or !Exists('$(CaxaCrxSdk)\Lib\CrxDb.lib')" Text="Missing CAXA 2020 CRX SDK and Hello1 example" />
-    <Error Condition="'$(Platform)|$(PlatformToolset)' != 'x64|v100'" Text="The target host uses MFC 10: select v100 / x64." />
-    <Error Condition="!Exists('$(VCInstallDir)\bin\amd64\cl.exe') And !Exists('$(VCInstallDir)\bin\x86_amd64\cl.exe')" Text="VC10 x64 compiler not found." />
-    <Error Condition="!Exists('$(VCInstallDir)\atlmfc\include\afxwin.h') Or !Exists('$(VCInstallDir)\atlmfc\lib\amd64\mfc100u.lib')" Text="VC10 MFC x64 development headers or libraries not found." />
-    <Error Condition="!Exists('$(WindowsSdkDir)\Include\Windows.h') Or !Exists('$(WindowsSdkDir)\Lib\x64\kernel32.lib')" Text="VC10-compatible Windows SDK headers or x64 libraries not found." />
-    <Message Importance="high" Text="VC10 / x64 compiler, MFC development files and Windows SDK located. Build and verify inside the host separately." />
+    <Error Condition="!Exists('$(ExampleDir)\Hello1.vcxproj') Or !Exists('$(CaxaCrxSdk)\Lib\CrxDb.lib')" Text="Missing CAXA 2027 x64 CRX SDK and Hello1 example." />
+    <Error Condition="'$(Platform)|$(PlatformToolset)' != 'x64|v142'" Text="The CAXA 2027 target requires v142 / x64." />
+    <Error Condition="!Exists('$(VCToolsInstallDir)bin\Hostx64\x64\cl.exe') And !Exists('$(VCToolsInstallDir)bin\Hostx86\x64\cl.exe')" Text="MSVC v142 x64 compiler not found." />
+    <Error Condition="!Exists('$(VCToolsInstallDir)atlmfc\include\afxwin.h') Or !Exists('$(VCToolsInstallDir)atlmfc\lib\x64\mfc140u.lib')" Text="MFC for v142 x64 development headers or libraries not found." />
+    <Error Condition="!Exists('$(WindowsSdkDir)Include\$(WindowsTargetPlatformVersion)\um\Windows.h') Or !Exists('$(WindowsSdkDir)Lib\$(WindowsTargetPlatformVersion)\um\x64\kernel32.lib')" Text="Windows 10 SDK headers or x64 libraries not found." />
+    <Message Importance="high" Text="MSVC v142 x64, shared MFC and Windows SDK located. Build and verify inside CAXA separately." />
   </Target>
 </Project>

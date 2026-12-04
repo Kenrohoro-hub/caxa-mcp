@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from caxa_mcp import caxa_controller, server
 
@@ -15,7 +15,7 @@ class WindowWorkflowTests(TestCase):
             drawing = Path(directory) / "图纸 sample.dxf"
             drawing.touch()
             with (
-                patch.object(controller, "get_caxa_pids", return_value=[321]),
+                patch.object(controller, "matching_processes", return_value=([321], False)),
                 patch.object(controller, "find_main_window", return_value=123),
                 patch.object(controller, "get_status", return_value={}),
                 patch.object(controller, "_owned_dialog", return_value=None),
@@ -28,6 +28,38 @@ class WindowWorkflowTests(TestCase):
             self.assertIsNone(result["opened_file"])
             self.assertTrue(result["reused_instance"])
             start.assert_not_called()
+
+    def test_process_matching_does_not_treat_another_edition_as_the_target(self):
+        controller = caxa_controller.CAXAController()
+        controller.caxa_path = r"C:\CAXA\2027\Bin\CDRAFT_M.exe"
+        host, other = Mock(), Mock()
+        output = '"CDRAFT_M.exe","321"\n"CDRAFT_M.exe","654"\n'
+        with (
+            patch.object(caxa_controller.subprocess, "check_output", return_value=output),
+            patch.object(caxa_controller.win32api, "OpenProcess", side_effect=[host, other]),
+            patch.object(caxa_controller.win32process, "GetModuleFileNameEx", side_effect=[
+                controller.caxa_path, r"C:\CAXA\other\Bin\CDRAFT_M.exe",
+            ]),
+        ):
+            self.assertEqual(controller.matching_processes(), ([321], False))
+        host.Close.assert_called_once_with()
+        other.Close.assert_called_once_with()
+
+    def test_unverified_process_does_not_start_another_instance(self):
+        controller = caxa_controller.CAXAController()
+        with TemporaryDirectory() as directory:
+            drawing = Path(directory) / "test.dxf"
+            drawing.touch()
+            with (
+                patch.object(controller, "matching_processes", return_value=([], True)),
+                patch.object(controller, "find_main_window", return_value=None),
+                patch.object(controller, "get_status", return_value={}),
+                patch.object(controller, "_start") as start,
+            ):
+                self.assertIn("Cannot verify", controller.open_drawing(str(drawing))["error"])
+                with self.assertRaisesRegex(RuntimeError, "Cannot verify"):
+                    controller.launch()
+                start.assert_not_called()
 
     def test_capture_does_not_grab_desktop_when_window_is_missing(self):
         controller = caxa_controller.CAXAController()

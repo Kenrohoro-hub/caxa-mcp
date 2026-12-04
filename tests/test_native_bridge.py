@@ -15,6 +15,22 @@ import win32security
 from caxa_mcp import native
 
 
+class NativeHostTests(unittest.TestCase):
+    def test_another_host_version_is_rejected_before_any_pipe_exchange(self):
+        with (
+            patch.object(native, 'CAXAController') as controller,
+            patch.object(native.Path, 'is_file', return_value=True),
+            patch.object(native.win32api, 'GetFileVersionInfo', return_value={'FileVersionMS': 20 << 16}),
+            patch.object(native, '_exchange') as exchange,
+        ):
+            controller.return_value.caxa_path = r'C:\CAXA\other\Bin\CDRAFT_M.exe'
+            status = native.caxa_native_status()
+            self.assertEqual(status['state'], 'unsupported_host_version')
+            self.assertFalse(status['plugin_connected'])
+            controller.return_value.matching_processes.assert_not_called()
+            exchange.assert_not_called()
+
+
 class BridgeTests(unittest.TestCase):
     def test_real_windows_pipe_restricted_logon_and_receipt(self):
         pid, key = os.getpid(), uuid4().hex

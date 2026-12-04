@@ -2,7 +2,7 @@
 CAXA MCP Server
 Model Context Protocol (MCP) server providing AI agents with the ability to:
 1. Parse drawing requirements and generate high-precision GB-compliant CAD drawings.
-2. Control local CAXA CAD 2023 (launch, open drawings, send commands, screenshot).
+2. Control local CAXA CAD (launch, open drawings, send commands, screenshot).
 """
 
 import os
@@ -66,7 +66,7 @@ def caxa_status() -> Dict[str, Any]:
 @mcp.tool()
 def caxa_launch() -> Dict[str, Any]:
     """
-    Launch CAXA CAD 2023 if not running, or bring its window to the foreground.
+    Launch CAXA CAD if not running, or bring its window to the foreground.
     """
     return controller.launch()
 
@@ -363,7 +363,7 @@ def caxa_open_drawing(
     zoom_extents: bool = False,
 ) -> Dict[str, Any]:
     """
-    Open any CAD drawing (.dxf, .dwg, .exb) inside CAXA CAD 2023.
+    Open any CAD drawing (.dxf, .dwg, .exb) inside CAXA CAD.
     If file_path is omitted, opens a preview copy of the current generated drawing.
     If zoom_extents is true, also try sending the Z/E shortcuts after opening.
     """
