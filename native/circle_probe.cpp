@@ -55,7 +55,7 @@ std::string read_circle(CRxDbDatabase& db) {
     if (count != 1) throw std::runtime_error("circle_count_mismatch");
     return result.str();
 }
-std::string quoted(const std::wstring& s) {
+std::string json_quote(const std::wstring& s) {
     std::ostringstream out; out << '"' << std::hex << std::setfill('0');
     for (std::wstring::const_iterator i = s.begin(); i != s.end(); ++i) {
         wchar_t c = *i;
@@ -98,6 +98,6 @@ std::string run_circle_probe(const std::string& key) {
       catch (...) {state = "failed"; reason = "host_exception";}
     if (ownFolder && !saved) RemoveDirectoryW(folder.c_str()); // only succeeds if empty
     return "\"state\":\"" + state + "\",\"reason\":\"" + reason + "\",\"saved\":" + (saved ? "true" : "false") +
-        ",\"saved_path\":" + (saved ? quoted(file) : "null") + ",\"before_save\":" + before + ",\"after_reopen\":" + after +
+        ",\"saved_path\":" + (saved ? json_quote(file) : "null") + ",\"before_save\":" + before + ",\"after_reopen\":" + after +
         ",\"units\":\"drawing_units\",\"visually_verified\":false";
 }

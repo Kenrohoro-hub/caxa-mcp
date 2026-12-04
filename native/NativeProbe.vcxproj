@@ -17,7 +17,7 @@
     <Error Condition="'$(Platform)|$(PlatformToolset)' != 'x64|v142'" Text="The CAXA 2027 target requires v142 / x64." />
     <Error Condition="!Exists('$(VCToolsInstallDir)bin\Hostx64\x64\cl.exe') And !Exists('$(VCToolsInstallDir)bin\Hostx86\x64\cl.exe')" Text="MSVC v142 x64 compiler not found." />
     <Error Condition="!Exists('$(VCToolsInstallDir)atlmfc\include\afxwin.h') Or !Exists('$(VCToolsInstallDir)atlmfc\lib\x64\mfc140u.lib')" Text="MFC for v142 x64 development headers or libraries not found." />
-    <Error Condition="!Exists('$(WindowsSdkDir)Include\$(WindowsTargetPlatformVersion)\um\Windows.h') Or !Exists('$(WindowsSdkDir)Lib\$(WindowsTargetPlatformVersion)\um\x64\kernel32.lib')" Text="Windows 10 SDK headers or x64 libraries not found." />
+    <Error Condition="!Exists('$(WindowsSdkDir)Include\$(TargetPlatformVersion)\um\Windows.h') Or !Exists('$(WindowsSdkDir)Lib\$(TargetPlatformVersion)\um\x64\kernel32.lib')" Text="Windows 10 SDK headers or x64 libraries not found." />
     <Message Importance="high" Text="MSVC v142 x64, shared MFC and Windows SDK located. Build and verify inside CAXA separately." />
   </Target>
 </Project>
