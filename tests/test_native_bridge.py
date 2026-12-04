@@ -1,6 +1,8 @@
 """A real local pipe fixture verifies transport, not CAXA or its SDK."""
 import json
 import os
+from pathlib import Path
+import sys
 import threading
 import time
 import unittest
@@ -12,6 +14,9 @@ import win32api
 import win32file
 import win32pipe
 import win32security
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
 from caxa_mcp import native
 
 
@@ -32,9 +37,9 @@ class NativeHostTests(unittest.TestCase):
 
 
 class BridgeTests(unittest.TestCase):
-    def test_real_windows_pipe_restricted_logon_and_receipt(self):
+    def test_real_windows_pipe_restricted_logon_and_query_receipt(self):
         pid, key = os.getpid(), uuid4().hex
-        name = rf'\\.\pipe\caxa-mcp-crx-v1-{pid}'
+        name = rf'\\.\pipe\caxa-mcp-crx-v2-{pid}'
         token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)
         try:
             sid = next(sid for sid, flags in win32security.GetTokenInformation(token, win32security.TokenGroups)
@@ -65,7 +70,8 @@ class BridgeTests(unittest.TestCase):
                     if win32pipe.PeekNamedPipe(pipe, 0)[1]:
                         _, data = win32file.ReadFile(pipe, 128)
                         seen.append(data)
-                        body = {'request_id':key, 'protocol':1, 'pid':pid, 'state':'ready'}
+                        body = {'request_id': key, 'protocol': 2, 'pid': pid, 'state': 'queried',
+                                'circles': [{'center': [20, 30, 0], 'radius': 10}], 'truncated': False}
                         win32file.WriteFile(pipe, json.dumps(body).encode())
                         return
                     finished.wait(.01)
@@ -75,8 +81,11 @@ class BridgeTests(unittest.TestCase):
         thread = threading.Thread(target=peer, daemon=True)
         thread.start()
         try:
-            self.assertEqual(native._exchange(pid, 'status', key, 2)['state'], 'ready')
-            self.assertEqual(seen, [f'["status","{key}"]'.encode()])
+            with patch.object(native, '_host', return_value={'pid': pid, 'state': 'host_found'}):
+                result = native.caxa_native_query(key)
+            self.assertEqual(result['state'], 'queried')
+            self.assertEqual(result['circles'], [{'center': [20, 30, 0], 'radius': 10}])
+            self.assertEqual(seen, [f'["query","{key}"]'.encode()])
         finally:
             finished.set()
             thread.join(timeout=2)
@@ -100,25 +109,34 @@ class BridgeTests(unittest.TestCase):
     def test_lost_receipt_does_not_resubmit(self):
         for attempted, state in [(False, 'not_started'), (True, 'outcome_unknown')]:
             with patch.object(native, '_exchange', side_effect=native.PipeFailure('receipt_unavailable', attempted)) as exchange:
-                result = native.caxa_native_apply('test_circle_roundtrip', self.key)
+                result = native.caxa_native_query(self.key)
                 self.assertEqual(result['state'],state)
                 self.assertEqual(result['request_id'],self.key)
-                exchange.assert_called_once_with(777, 'probe', self.key)
+                exchange.assert_called_once_with(777, 'query', self.key)
 
     def test_timeout_only_cancels_if_still_queued(self):
         with patch.object(native, '_exchange', side_effect=[{'state':'queued'}, {'state':'running'}]) as x, patch.object(native.time,'monotonic',side_effect=[1,14]):
-            self.assertEqual(native.caxa_native_apply('test_circle_roundtrip', self.key)['state'], 'running')
-            self.assertEqual([a.args[1] for a in x.call_args_list], ['probe','cancel_queued'])
+            self.assertEqual(native.caxa_native_query(self.key)['state'], 'running')
+            self.assertEqual([a.args[1] for a in x.call_args_list], ['query','cancel_queued'])
 
     def test_evicted_receipt_never_claims_nothing_happened(self):
         with patch.object(native, '_exchange', side_effect=[{'state':'queued'}, {'state':'unknown_request', 'request_id':self.key}]) as x, patch.object(native.time, 'sleep'):
-            self.assertEqual(native.caxa_native_apply('test_circle_roundtrip', self.key)['state'], 'outcome_unknown')
-            self.assertEqual([a.args[1] for a in x.call_args_list], ['probe','status'])
+            self.assertEqual(native.caxa_native_query(self.key)['state'], 'outcome_unknown')
+            self.assertEqual([a.args[1] for a in x.call_args_list], ['query','status'])
 
     def test_invalid_input_is_rejected_before_contact(self):
         with patch.object(native, '_exchange') as x:
             with self.assertRaises(ValueError):
-                native.caxa_native_apply('test_circle_roundtrip', '../bad')
-            with self.assertRaises(ValueError):
-                native.caxa_native_apply('overwrite', self.key)
+                native.caxa_native_query('../bad')
             x.assert_not_called()
+
+
+class NativeStdioTests(unittest.IsolatedAsyncioTestCase):
+    async def test_server_only_exposes_read_only_native_tools(self):
+        transport = StdioServerParameters(command=sys.executable, args=['-B', '-m', 'caxa_mcp.native'],
+                                          cwd=Path(__file__).resolve().parents[1])
+        async with stdio_client(transport) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                self.assertEqual({tool.name for tool in (await session.list_tools()).tools},
+                                 {'caxa_native_status', 'caxa_native_query'})

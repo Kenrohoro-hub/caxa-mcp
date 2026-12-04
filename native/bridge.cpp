@@ -11,9 +11,9 @@
 #error This CAXA 2027 probe requires MSVC v142 x64 and shared MFC.
 #endif
 
-std::string run_circle_probe(const std::string& key);
+std::string query_current_circles();
 namespace {
-const wchar_t* kClass = L"CaxaMcpProbe.Dispatch.1";
+const wchar_t* kClass = L"CaxaMcpProbe.Dispatch.2";
 const UINT kRun = WM_APP + 1;
 const std::string zero(32, '0');
 HWND window = nullptr;
@@ -29,7 +29,7 @@ unsigned pendingCallbacks = 0;
 std::string field(const char* state) {return std::string("\"state\":\"") + state + "\"";}
 std::string wrap(const std::string& key, const std::string& body) {
     char pid[11]; _ultoa_s(GetCurrentProcessId(), pid, _countof(pid), 10);
-    return "{\"protocol\":1,\"pid\":" + std::string(pid) + ",\"request_id\":\"" + key + "\"," + body + "}";
+    return "{\"protocol\":2,\"pid\":" + std::string(pid) + ",\"request_id\":\"" + key + "\"," + body + "}";
 }
 std::string dispatch(const std::string& msg) {
     // Pilot JSON wire format has exactly two strings; no paths, code, or escaped/user text.
@@ -40,25 +40,25 @@ std::string dispatch(const std::string& msg) {
     if (key.find_first_not_of("0123456789abcdef") != std::string::npos ||
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos))) return wrap(zero, field("bad_request"));
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"test_circle_roundtrip\"],\"plugin_version\":\"0.1\"");
-    if (key == zero || (op != "status" && op != "probe" && op != "cancel_queued")) return wrap(key,field("bad_request"));
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\"],\"plugin_version\":\"0.2\"");
+    if (key == zero || (op != "status" && op != "query" && op != "cancel_queued")) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
         return wrap(key,phase == Phase::final ? receipt : field(phase == Phase::queued ? "queued" : "running"));
     }
-    if (op != "probe") return wrap(key, field("unknown_request"));
-    if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_probe_busy\"");
+    if (op != "query") return wrap(key, field("unknown_request"));
+    if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_query_busy\"");
     activeId = key; receipt.clear(); phase = Phase::queued;
     if (!PostMessageW(window,kRun,++generation,0)) {phase = Phase::final; receipt = field("not_started"); return wrap(key,receipt);}
     return wrap(key,field("queued"));
 }
 void execute_job(void* cookie) {
-    const auto stamp = reinterpret_cast<UINT_PTR>(cookie); std::string key;
+    const auto stamp = reinterpret_cast<UINT_PTR>(cookie);
     {Concurrency::critical_section::scoped_lock lock(guard);
         if (stamp != generation || phase != Phase::queued) {--pendingCallbacks; return;}
-        phase=Phase::running; key=activeId;
+        phase=Phase::running;
     }
-    auto result=run_circle_probe(key);
+    auto result=query_current_circles();
     {Concurrency::critical_section::scoped_lock lock(guard); receipt=result; phase=Phase::final; --pendingCallbacks;}
 }
 LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM stamp, LPARAM arg) {
@@ -93,7 +93,7 @@ HANDLE create_pipe() {
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(),SDDL_REVISION_1,&sd,nullptr)) return INVALID_HANDLE_VALUE;
     SECURITY_ATTRIBUTES sa = {sizeof(sa),sd,FALSE};
     wchar_t pid[11]; _ultow_s(GetCurrentProcessId(), pid, _countof(pid), 10);
-    auto name = std::wstring(L"\\\\.\\pipe\\caxa-mcp-crx-v1-") + pid;
+    auto name = std::wstring(L"\\\\.\\pipe\\caxa-mcp-crx-v2-") + pid;
     HANDLE h = CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,1,16384,256,100,&sa);
     LocalFree(sd); return h;

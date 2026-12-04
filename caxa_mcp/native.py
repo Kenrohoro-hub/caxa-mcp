@@ -1,10 +1,9 @@
-"""Isolated first-stage CRX service. No DXF fallback and no arbitrary CAD commands."""
+"""Read-only CAXA 2027 CRX service. No DXF or desktop automation fallback."""
 import json
 from pathlib import Path
 import sys
 import time
-from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pywintypes
 import win32api
@@ -52,7 +51,7 @@ class PipeFailure(Exception):
 
 
 def _exchange(pid, op, key, timeout=1.0):
-    name = rf'\\.\pipe\caxa-mcp-crx-v1-{pid}'
+    name = rf'\\.\pipe\caxa-mcp-crx-v2-{pid}'
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -78,7 +77,7 @@ def _exchange(pid, op, key, timeout=1.0):
                     raise ValueError('reply too large')
                 _, raw = win32file.ReadFile(h, available)
                 reply = json.loads(raw)
-                if not isinstance(reply, dict) or reply.get('protocol') != 1 or reply.get('pid') != pid or reply.get('request_id') != key or not isinstance(reply.get('state'), str):
+                if not isinstance(reply, dict) or reply.get('protocol') != 2 or reply.get('pid') != pid or reply.get('request_id') != key or not isinstance(reply.get('state'), str):
                     raise ValueError('invalid receipt')
                 return reply
             time.sleep(.015)
@@ -91,7 +90,7 @@ def _exchange(pid, op, key, timeout=1.0):
 
 @mcp.tool()
 def caxa_native_status(request_id: str | None = None) -> dict:
-    """Check the real CAXA process, CRX handshake, or last probe receipt. Never edits drawings."""
+    """Check the real CAXA process, CRX connection, or the receipt for a specific query."""
     key = _key(request_id) if request_id else _ZERO
     host = _host()
     if host['state'] != 'host_found':
@@ -104,17 +103,19 @@ def caxa_native_status(request_id: str | None = None) -> dict:
 
 
 @mcp.tool()
-def caxa_native_apply(operation: Literal['test_circle_roundtrip'], request_id: str) -> dict:
-    """Create one private EXB test drawing and open it in CAXA; never writes an existing drawing. Supply a UUIDv4. On unknown outcome query status, never submit a fresh UUID to retry."""
-    if operation != 'test_circle_roundtrip':
-        raise ValueError('Only test_circle_roundtrip is implemented')
-    key = _key(request_id)
+def caxa_native_query(request_id: str | None = None) -> dict:
+    """Read up to 64 circles in the active CAXA drawing space via CRX. No edits, saves, or document switches.
+
+    Results include drawing coordinates and whether the scan was limited. To retrieve a pending
+    receipt, use caxa_native_status with the returned request_id.
+    """
+    key = _key(request_id) if request_id is not None else uuid4().hex
     host = _host()
     if host['state'] != 'host_found':
         return {**host, 'request_id': key, 'execution': 'not_started'}
     pid = host['pid']
     try:
-        receipt = _exchange(pid, 'probe', key)
+        receipt = _exchange(pid, 'query', key)
     except PipeFailure as e:
         return {'state': 'outcome_unknown' if e.attempted else 'not_started', 'reason': e.state, 'request_id': key, 'pid': pid}
     deadline = time.monotonic() + 12
@@ -123,7 +124,7 @@ def caxa_native_apply(operation: Literal['test_circle_roundtrip'], request_id: s
         try:
             receipt = _exchange(pid, 'status', key)
         except PipeFailure:
-            continue  # Only repeat reads. The write above is issued once.
+            continue  # Poll the same request; never enqueue a duplicate.
     if receipt['state'] in ('queued', 'running'):
         try:
             receipt = _exchange(pid, 'cancel_queued', key)
