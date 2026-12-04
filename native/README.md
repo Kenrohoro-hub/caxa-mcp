@@ -2,7 +2,7 @@
 
 只构建 **2027 x64**，不再构建旧版，不需要 VS2010。此入口独立于[常用 CAXA MCP](../README.md)，只验证 **MCP → CRX → 新建 EXB → 保存后重开量圆**，不接受现有图纸路径，也不改动用户图纸。
 
-**当前状态：**已验证本机 2027 SDK 和示例可用，原生诊断已找到真实 2027 窗口对应的宿主进程；由于构建机未找到 C++ 编译组件，尚无本项目的 2027 `.crx`，加载、握手和 EXB 往返均未验证。
+**当前状态：**已用 MSVC v142、动态 MFC 和 Windows 10 SDK 19041 编译 2027 x64 插件，实际在电子图板 2027 中手动加载，并通过 MCP 收到 `plugin_connected: true`。**原生 EXB 往返未通过**：空白会话中的写图测试曾使图板退出，未生成 EXB；改用新建文档的试验也未通过空闲检查。暂只做只读状态诊断，不启用试验写图工具。常用 DXF／EXB 工作流不依赖此 CRX 试验。
 
 ## 构建
 
@@ -18,7 +18,9 @@
 
 ## 加载和验收
 
-1. 在无重要未保存图纸的 CAXA 2027 里，通过模块管理器手动加载新编译的 `CaxaNativeProbe.crx`，不添加启动加载项。先执行 `./run-native.cmd --check`，确认 `plugin_connected: true`；看到进程或 `plugin_not_connected` 都不是接通。
+以下的 EXB 写图步骤是修复后的验收标准；当前不要调用步骤 2 的写图操作。
+
+1. 仅在空白测试会话中做加载诊断：新建一张空白图，通过「文件 → 模块管理器 → 指定文件」选择 `CaxaNativeProbe.crx`，只勾「加载」，不勾「自动加载」。先执行 `./run-native.cmd --check`，确认 `plugin_connected: true`；看到进程或 `plugin_not_connected` 都不是接通。
 2. 把 `run-native.cmd` 作为独立本地 MCP 入口。它只有 `caxa_native_status` 和 `caxa_native_apply` 两项工具。验证时用新的 UUIDv4 作 `request_id`，调用 `caxa_native_apply(operation="test_circle_roundtrip", request_id=...)`。插件只新建本机临时目录中的 `caxa-mcp-probe-<UUID>/circle.exb`，同路径存在时停止。
 3. 验收以 `state=verified`、真实测试窗口，以及 `before_save`、`after_reopen` 均为圆心 `(20, 30, 0)`、半径 `10` 为准。断线或超时不等于失败，用原 UUID 查询 `caxa_native_status`，不要用新 UUID 重发。确认完毕后关闭测试图，再清理该次测试文件。原图不需要参与。
 
