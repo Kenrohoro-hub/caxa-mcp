@@ -40,7 +40,7 @@ std::string dispatch(const std::string& msg) {
     if (key.find_first_not_of("0123456789abcdef") != std::string::npos ||
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos))) return wrap(zero, field("bad_request"));
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\"],\"plugin_version\":\"0.3\"");
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\"],\"plugin_version\":\"0.4\"");
     if (key == zero || (op != "status" && op != "query" && op != "cancel_queued")) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }

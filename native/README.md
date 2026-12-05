@@ -2,13 +2,15 @@
 
 Agent 通过独立的 `run-native.cmd` 和加载到 **CAXA 电子图板 2027 x64** 的 CRX 模块通信，不模拟按键，不依赖 Codex 的桌面控制权限。图板需要运行。旧的 DXF 和 EXB 工作副本入口保留，见[项目说明](../README.md)。
 
-**当前阶段：**插件 0.3 只读查询活动图纸空间中的圆。可将查询结果与同一份 EXB 的磁盘数据逐圆核对。旧版试验写入曾使图板退出；没有证据能定位失败步骤，新版未开放写入和保存。0.3 已在 CAXA 2027 实机通过 MCP 连接检查。在原图板进程中通过 Windows 的 EXB 文件关联打开测试副本，窗口标题确认是该副本。插件查询仍在获取读取锁时收到宿主的 `eNotImplementedYet`，尚未读到图纸空间和圆。磁盘基准为 `Paper1` 的 41 个独立圆（其中 8 个 Ø10），副本与原样图的 SHA-256 一致。
+**当前阶段：**插件 0.4 只读查询活动图纸空间中的独立圆，未开放改图或保存。查询在图板主线程同步执行，图纸空间、图纸表和图元按只读方式打开。插件从活动图纸记录取得页名，不把几何块的内部名称当作页名。
+
+**实机验收：**通过真实 MCP 连接隔离运行的 CAXA 2027 和 CRX 0.4，在 `Samples/Mng/Pic8.exb` 的测试副本上扫描了 203 个图元。`circles_verified` 确认了副本完整路径、`Paper1`（磁盘 `space_id=-7`）和全部 41 个独立圆的圆心与半径，其中 8 个为 Ø10；结果未截断，原样图及测试副本的 SHA-256 均未改变。测试只为隔离宿主指定进程；常规入口在两个图板实例同时运行时仍拒绝自动选图。改孔、原生保存和重开不在本次验收范围内。
 
 ## 一次加载，核对同一份图
 
-1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」选择 `build/native-2027/CaxaNativeProbe.crx`，只勾「加载」，不勾「自动加载」。如正加载旧版，先通过模块管理器卸载旧版。
+1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」选择 `build/native-2027/CaxaNativeReadProbe.crx`，只勾「加载」，不勾「自动加载」。如正加载旧版，先通过模块管理器卸载旧版。
 2. 打开测试副本。可将 CAXA 2027 安装目录中的 `Samples/Mng/Pic8.exb` 复制为项目下的 `build/native-2027/Pic8-CRX-ReadOnly.exb`，在图板中打开副本并保持 `Paper1` 图纸空间为当前页。不要用工程原图做验收。
-3. 在项目根目录执行以下命令。第一条区分图板进程与插件连接，应看到 `plugin_connected: true` 和 `plugin_version: 0.3`。第二条用项目的可选 `ezexb` 依赖（见[安装说明](../README.md#原生-exb-改孔径本地开发版)）读取磁盘基准，再通过 CRX 查圆。此处 `-7` 是样图 `Paper1` 的 `space_id`；其他文件用 `caxa_inspect_exb` 返回的 ID。
+3. 在项目根目录执行以下命令。第一条区分图板进程与插件连接，应看到 `plugin_connected: true` 和 `plugin_version: 0.4`。第二条用项目的可选 `ezexb` 依赖（见[安装说明](../README.md#原生-exb-改孔径本地开发版)）读取磁盘基准，再通过 CRX 查圆。此处 `-7` 是样图 `Paper1` 的 `space_id`；其他文件用 `caxa_inspect_exb` 返回的 ID。
 
    ```powershell
    ./run-native.cmd --check
@@ -19,14 +21,15 @@ Agent 通过独立的 `run-native.cmd` 和加载到 **CAXA 电子图板 2027 x64
 
 | 验收没有通过 | 检查 |
 | --- | --- |
-| `plugin_not_connected` / `plugin_update_required` | 启动 2027 并手动加载 0.3；仅看到图板窗口或旧版握手不算通过。 |
+| `plugin_not_connected` / `plugin_update_required` | 启动 2027 并手动加载 0.4；仅看到图板窗口或旧版握手不算通过。 |
 | `different_or_unsaved_document` / `drawing_space_mismatch` | 核对当前打开的是指定磁盘副本，且当前页就是待核验的图纸空间。 |
-| `lock_for_read_1` | 宿主在获取读取锁时返回 `eNotImplementedYet`，未读取图元。指定副本打开后已复现，不能通过切页或改用写锁当作解决；需验证由宿主在文档上下文执行的只读查询。 |
+| `lock_for_read_1` | 旧插件 0.3 在 CAXA 2027 获取文档读取锁时会收到 `eNotImplementedYet`；请用 0.4。 |
+| `host_not_unique_or_unverified` | 当前入口不会在多个图板实例之间猜选目标，也不会连接无法核实的进程。 |
 | `native_query_incomplete` / `exb_baseline_incomplete` / `circle_geometry_mismatch` | 不能将部分几何或不一致结果当作通过；保留失败回执用于定位。 |
 
 **Agent 入口：**`run-native.cmd` 不带参数启动 MCP。`caxa_native_status` 查连接；`caxa_native_query` 返回活动文件路径、图纸空间、圆心、半径和截断状态。单次最多查 4096 个实体、返回 64 个圆，数值为图纸坐标单位。排队或执行中的查询可用 `request_id` 继续查状态，不重发请求。
 
-**下一步：**先在测试副本验证只读和前台行为，通过后再用独立测试会话分步验证写入、原生保存和重开。不在用户当前打开的图纸中试写。
+**下一步：**用单独的测试副本分步验收原生写入、保存和重开。不在正在使用的图纸中试写。
 
 ## 构建
 
@@ -39,4 +42,4 @@ Agent 通过独立的 `run-native.cmd` 和加载到 **CAXA 电子图板 2027 x64
 ./native/build.ps1
 ```
 
-构建产物为 `build/native-2027/CaxaNativeProbe.crx`。`tests/test_native_bridge.py` 用 Windows 本机命名管道、测试对端和真实 MCP 连接检查请求及回执；不代替图板内加载和读图验收。
+构建产物为 `build/native-2027/CaxaNativeReadProbe.crx`。`tests/test_native_bridge.py` 用 Windows 本机命名管道、测试对端和真实 MCP 连接检查请求及回执；不代替图板内加载和读图验收。

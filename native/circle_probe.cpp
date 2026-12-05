@@ -1,9 +1,10 @@
 #include "StdAfx.h"
 #include "crxdocman.h"
+#include <oleauto.h>
 #include "dbents.h"
 #include "dbsymtb.h"
+#include <cwchar>
 #include <cmath>
-#include <cstdlib>
 #include <iomanip>
 #include <locale>
 #include <memory>
@@ -17,11 +18,6 @@ void check(CDraft::ErrorStatus code, const char* stage) {
         throw QueryError{std::string(stage) + '_' + std::to_string(static_cast<int>(code))};
 }
 struct Close { template<class T> void operator()(T* obj) const { if (obj) obj->close(); } };
-struct Unlock {
-    CRxApDocManager* manager;
-    CRxApDocument* document;
-    ~Unlock() { manager->unlockDocument(document); }
-};
 std::string quote(const wchar_t* text) {
     if (!text) return "null";
     std::ostringstream out;
@@ -34,9 +30,39 @@ std::string quote(const wchar_t* text) {
     out << '"';
     return out.str();
 }
+std::string query_space_name(CRxDbDatabase& database, const CRxDbBlockTableRecord& space) {
+    // These CAXA 2027 CRX APIs return BSTRs via CxCHAR* out parameters.
+    using Name = std::unique_ptr<CxCHAR, decltype(&SysFreeString)>;
+    CxCHAR* value = nullptr;
+    auto status = space.getName(value);
+    const Name storage_name(value, &SysFreeString);
+    check(status, "get_current_space_name");
+    if (!value) throw QueryError{"current_space_name_unavailable"};
+    if (std::wcsncmp(value, L"*SpaceBlock_", 12) != 0) return quote(value);
+
+    CRxDbPaperTable* raw = nullptr;
+    check(database.getPaperTable(raw, CRxDb::kForRead), "open_paper_table");
+    if (!raw) throw QueryError{"paper_table_unavailable"};
+    const std::unique_ptr<CRxDbPaperTable, Close> papers(raw);
+    // The active paper and its geometry block have different CRX object IDs.
+    const auto current_paper_id = papers->CurrentPaperId();
+    if (current_paper_id.isNull()) throw QueryError{"current_paper_unavailable"};
+    for (int i = 0, count = papers->getPaperCount(); i < count; ++i) {
+        CxCHAR* paper = nullptr;
+        status = papers->getPaperNameByIndex(i, paper);
+        const Name paper_name(paper, &SysFreeString);
+        check(status, "get_paper_name");
+        if (!paper) throw QueryError{"paper_name_unavailable"};
+        CRxDbObjectId paper_id;
+        check(papers->getAt(paper, paper_id), "lookup_paper");
+        if (paper_id == current_paper_id) return quote(paper);
+    }
+    throw QueryError{"current_paper_not_found"};
+}
 }
 
-// The dispatcher runs this on CAXA's main thread. All opens, including the document lock, are read-only.
+// Run synchronously on CAXA's main thread. CRX object opens are read-only;
+// the explicit document lock is not implemented by CAXA 2027.
 std::string query_current_circles() {
     try {
         auto manager = crxDocManager;
@@ -44,19 +70,14 @@ std::string query_current_circles() {
             return "\"state\":\"not_started\",\"reason\":\"application_context_unavailable\"";
         auto document = manager->mdiActiveDocument();
         if (!document) return "\"state\":\"no_active_document\"";
-        check(manager->lockDocument(document, CRxAp::kRead, nullptr, nullptr, false), "lock_for_read");
-        const Unlock unlock = {manager, document};
-        if (document != manager->mdiActiveDocument())
-            return "\"state\":\"not_started\",\"reason\":\"active_document_changed\"";
         auto database = document->database();
         if (!database) return "\"state\":\"not_started\",\"reason\":\"drawing_database_unavailable\"";
         CRxDbBlockTableRecord* record = nullptr;
-        check(crxdbOpenObject(record, database->currentSpaceId(), CRxDb::kForRead), "open_current_space");
+        const auto space_id = database->currentSpaceId();
+        check(crxdbOpenObject(record, space_id, CRxDb::kForRead), "open_current_space");
         if (!record) throw QueryError{"current_space_unavailable"};
         const std::unique_ptr<CRxDbBlockTableRecord, Close> space(record);
-        CxCHAR* name = nullptr;
-        const auto name_status = space->getName(name);
-        const std::unique_ptr<CxCHAR, decltype(&std::free)> space_name(name, &std::free);
+        const auto space_name = query_space_name(*database, *space);
         CRxDbBlockTableRecordIterator* raw = nullptr;
         check(space->newIterator(raw, true, true), "current_space_iterator");
         if (!raw) throw QueryError{"iterator_unavailable"};
@@ -66,7 +87,7 @@ std::string query_current_circles() {
         result.imbue(std::locale::classic());
         result << "\"state\":\"queried\",\"document_title\":" << quote(document->docTitle())
                << ",\"document_path\":" << quote(document->fileName())
-               << ",\"space_name\":" << quote(name_status == CDraft::eOk ? space_name.get() : nullptr)
+               << ",\"space_name\":" << space_name
                << ",\"scope\":\"current_space_direct_entities\",\"units\":\"drawing_units\",\"circles\":["
                << std::setprecision(17);
         for (; !it->done() && scanned < 4096 && count < 64; it->step()) {

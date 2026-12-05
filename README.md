@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。原有 **EXB** 流程由 `ezexb` 定位和读回核验，由人在 CAXA 里修改工作副本；不直接改写 EXB 二进制。Agent 原生控制改走独立的 [CAXA 2027 CRX 入口](native/README.md)，先验收只读查圆，再推进原生出图、改图和保存。
+> **DXF** 可离线出图和改图。原有 **EXB** 流程由 `ezexb` 定位和读回核验，由人在 CAXA 里修改工作副本；不直接改写 EXB 二进制。Agent 通过独立的 [CAXA 2027 CRX 入口](native/README.md) 只读查询活动页的独立圆；此入口尚未开放原生出图、改图和保存。
 
 ```mermaid
 graph TD
