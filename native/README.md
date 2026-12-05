@@ -2,7 +2,7 @@
 
 Agent 通过独立的 `run-native.cmd` 和加载到 **CAXA 电子图板 2027 x64** 的 CRX 模块通信，不模拟按键，不依赖 Codex 的桌面控制权限。图板需要运行。旧的 DXF 和 EXB 工作副本入口保留，见[项目说明](../README.md)。
 
-**当前阶段：**插件 0.3 只读查询活动图纸空间中的圆。可将查询结果与同一份 EXB 的磁盘数据逐圆核对。旧版试验写入曾使图板退出；没有证据能定位失败步骤，新版未开放写入和保存。0.3 已在 CAXA 2027 实机通过 MCP 连接检查。图板显示“工程图文档1”时，查询停在读取锁阶段；测试副本的几何和前台行为仍待验收。
+**当前阶段：**插件 0.3 只读查询活动图纸空间中的圆。可将查询结果与同一份 EXB 的磁盘数据逐圆核对。旧版试验写入曾使图板退出；没有证据能定位失败步骤，新版未开放写入和保存。0.3 已在 CAXA 2027 实机通过 MCP 连接检查。在原图板进程中通过 Windows 的 EXB 文件关联打开测试副本，窗口标题确认是该副本。插件查询仍在获取读取锁时收到宿主的 `eNotImplementedYet`，尚未读到图纸空间和圆。磁盘基准为 `Paper1` 的 41 个独立圆（其中 8 个 Ø10），副本与原样图的 SHA-256 一致。
 
 ## 一次加载，核对同一份图
 
@@ -21,7 +21,7 @@ Agent 通过独立的 `run-native.cmd` 和加载到 **CAXA 电子图板 2027 x64
 | --- | --- |
 | `plugin_not_connected` / `plugin_update_required` | 启动 2027 并手动加载 0.3；仅看到图板窗口或旧版握手不算通过。 |
 | `different_or_unsaved_document` / `drawing_space_mismatch` | 核对当前打开的是指定磁盘副本，且当前页就是待核验的图纸空间。 |
-| `lock_for_read_1` | 宿主在获取读取锁时返回 `eNotImplementedYet`，未读取图元。先确认指定副本和所在页；若复现，检查 CRX 的读取入口，不改用写锁。 |
+| `lock_for_read_1` | 宿主在获取读取锁时返回 `eNotImplementedYet`，未读取图元。指定副本打开后已复现，不能通过切页或改用写锁当作解决；需验证由宿主在文档上下文执行的只读查询。 |
 | `native_query_incomplete` / `exb_baseline_incomplete` / `circle_geometry_mismatch` | 不能将部分几何或不一致结果当作通过；保留失败回执用于定位。 |
 
 **Agent 入口：**`run-native.cmd` 不带参数启动 MCP。`caxa_native_status` 查连接；`caxa_native_query` 返回活动文件路径、图纸空间、圆心、半径和截断状态。单次最多查 4096 个实体、返回 64 个圆，数值为图纸坐标单位。排队或执行中的查询可用 `request_id` 继续查状态，不重发请求。
