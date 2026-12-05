@@ -1,5 +1,6 @@
 """Read-only CAXA 2027 CRX service. No DXF or desktop automation fallback."""
 import json
+import math
 from pathlib import Path
 import sys
 import time
@@ -11,6 +12,7 @@ import win32file
 import win32pipe
 from mcp.server.fastmcp import FastMCP
 
+from . import exb_workflow
 from .caxa_controller import CAXAController
 
 mcp = FastMCP("caxa-native")
@@ -106,8 +108,8 @@ def caxa_native_status(request_id: str | None = None) -> dict:
 def caxa_native_query(request_id: str | None = None) -> dict:
     """Read up to 64 circles in the active CAXA drawing space via CRX. No edits, saves, or document switches.
 
-    Results include drawing coordinates and whether the scan was limited. To retrieve a pending
-    receipt, use caxa_native_status with the returned request_id.
+    Results include the drawing path, space name, circle geometry and whether the scan was limited.
+    To retrieve a pending receipt, use caxa_native_status with the returned request_id.
     """
     key = _key(request_id) if request_id is not None else uuid4().hex
     host = _host()
@@ -135,13 +137,92 @@ def caxa_native_query(request_id: str | None = None) -> dict:
     return receipt
 
 
+def verify_current_circles(file_path: str, space_id: int) -> dict:
+    """Compare a complete CRX read with the independently decoded disk snapshot."""
+    def fail(reason, **fields):
+        return {'state': 'not_verified', **fields, 'reason': reason}
+
+    try:
+        path = Path(file_path).expanduser().resolve(strict=True)
+        baseline = exb_workflow.inspect_exb(str(path), space_id=space_id, limit=64)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return fail('exb_baseline_unavailable', detail=str(exc))
+    space = next(space['name'] for space in baseline['spaces'] if space['space_id'] == space_id)
+    expected = baseline['circles']
+    report = {'expected_path': str(path), 'expected_space': space, 'space_id': space_id,
+              'disk_revision': baseline['revision'], 'expected_circle_count': expected['match_count']}
+    if not baseline['circle_edit_coverage']:
+        return fail('exb_baseline_incomplete', **report)
+    if not expected['items'] or expected['next_offset'] is not None:
+        return fail('baseline_requires_1_to_64_circles', **report)
+
+    receipt = caxa_native_query()
+    if receipt['state'] != 'queried':
+        return fail(receipt.get('reason', receipt['state']), **report,
+                    query_state=receipt['state'], request_id=receipt.get('request_id'))
+    if 'document_path' not in receipt or 'space_name' not in receipt:
+        return fail('plugin_update_required', **report)
+    actual_path = receipt['document_path']
+    report.update(document_path=actual_path, space_name=receipt['space_name'], request_id=receipt.get('request_id'))
+    try:
+        active_path = Path(actual_path or '')
+        is_expected = active_path.is_absolute() and active_path.resolve(strict=True) == path
+    except (OSError, RuntimeError, TypeError, ValueError):
+        is_expected = False
+    if not is_expected:
+        return fail('different_or_unsaved_document', **report)
+    if receipt['space_name'] != space:
+        return fail('drawing_space_mismatch', **report)
+    if receipt.get('truncated') is not False:
+        return fail('native_query_incomplete', **report)
+
+    actual = receipt.get('circles')
+    if not isinstance(actual, list):
+        return fail('invalid_circle_receipt', **report)
+    report['circle_count'] = len(actual)
+    if len(actual) != expected['match_count']:
+        return fail('circle_count_mismatch', **report)
+    try:
+        unmatched = [(*circle['center'], circle['radius']) for circle in actual]
+        if not all(len(c) == 4 and all(type(v) in (int, float) and math.isfinite(v) for v in c)
+                   and c[3] > 0 for c in unmatched):
+            return fail('invalid_circle_receipt', **report)
+    except (KeyError, TypeError, OverflowError):
+        return fail('invalid_circle_receipt', **report)
+
+    # Pair each circle once; CRX and the disk reader need not use the same iteration order.
+    for circle in expected['items']:
+        target = (*circle['center'], circle['diameter'] / 2)
+        for index, candidate in enumerate(unmatched):
+            if all(exb_workflow._close(a, b) for a, b in zip(target, candidate)):
+                unmatched.pop(index)
+                break
+        else:
+            return fail('circle_geometry_mismatch', **report, unmatched_disk_circle=circle)
+    try:
+        unchanged = exb_workflow._revision(exb_workflow._read_bytes(path)) == baseline['revision']
+    except (OSError, ValueError):
+        unchanged = False
+    if not unchanged:
+        return fail('exb_baseline_changed', **report)
+    return {'state': 'circles_verified', **report}
+
+
 def main():
     if sys.argv[1:] == ['--check']:
         result = caxa_native_status()
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0 if result.get('plugin_connected') else 1
+    if len(sys.argv) == 4 and sys.argv[1] == '--verify-circles':
+        try:
+            space_id = int(sys.argv[3])
+        except ValueError:
+            raise SystemExit('SPACE_ID must be an integer from caxa_inspect_exb.') from None
+        result = verify_current_circles(sys.argv[2], space_id)
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0 if result['state'] == 'circles_verified' else 1
     if sys.argv[1:]:
-        raise SystemExit('Usage: python -m caxa_mcp.native [--check]')
+        raise SystemExit('Usage: run-native.cmd [--check | --verify-circles EXB_PATH SPACE_ID]')
     mcp.run(transport='stdio')
     return 0
 

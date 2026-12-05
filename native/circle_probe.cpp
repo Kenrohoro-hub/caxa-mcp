@@ -3,6 +3,7 @@
 #include "dbents.h"
 #include "dbsymtb.h"
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <locale>
 #include <memory>
@@ -53,6 +54,9 @@ std::string query_current_circles() {
         check(crxdbOpenObject(record, database->currentSpaceId(), CRxDb::kForRead), "open_current_space");
         if (!record) throw QueryError{"current_space_unavailable"};
         const std::unique_ptr<CRxDbBlockTableRecord, Close> space(record);
+        CxCHAR* name = nullptr;
+        const auto name_status = space->getName(name);
+        const std::unique_ptr<CxCHAR, decltype(&std::free)> space_name(name, &std::free);
         CRxDbBlockTableRecordIterator* raw = nullptr;
         check(space->newIterator(raw, true, true), "current_space_iterator");
         if (!raw) throw QueryError{"iterator_unavailable"};
@@ -61,6 +65,8 @@ std::string query_current_circles() {
         std::ostringstream result;
         result.imbue(std::locale::classic());
         result << "\"state\":\"queried\",\"document_title\":" << quote(document->docTitle())
+               << ",\"document_path\":" << quote(document->fileName())
+               << ",\"space_name\":" << quote(name_status == CDraft::eOk ? space_name.get() : nullptr)
                << ",\"scope\":\"current_space_direct_entities\",\"units\":\"drawing_units\",\"circles\":["
                << std::setprecision(17);
         for (; !it->done() && scanned < 4096 && count < 64; it->step()) {

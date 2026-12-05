@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -129,6 +130,84 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.caxa_native_query('../bad')
             x.assert_not_called()
+
+
+class CircleVerificationTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = (Path(temp.name) / '测试图.exb').resolve()
+        self.path.write_bytes(b'original snapshot')
+        self.space_id = -7
+        self.baseline = {
+            'revision': native.exb_workflow._revision(self.path.read_bytes()),
+            'circle_edit_coverage': True,
+            'spaces': [{'name': 'Paper1', 'space_id': self.space_id}],
+            'circles': {'match_count': 2, 'next_offset': None, 'items': [
+                {'center': (20, 30, 0), 'diameter': 20}, {'center': (5, 10, 0), 'diameter': 12},
+            ]},
+        }
+        self.receipt = {'state': 'queried', 'document_path': str(self.path), 'space_name': 'Paper1',
+                        'truncated': False, 'request_id': uuid4().hex, 'circles': [
+                            {'center': [5, 10, 0], 'radius': 6},
+                            {'center': [20, 30, 0], 'radius': 10.00000001},
+                        ]}
+        self.inspect = self.start_patch(native.exb_workflow, 'inspect_exb', return_value=self.baseline)
+        self.query = self.start_patch(native, 'caxa_native_query', return_value=self.receipt)
+        self.start_patch(native.exb_workflow, '_read_bytes', side_effect=Path.read_bytes)
+
+    def start_patch(self, target, name, **kwargs):
+        patcher = patch.object(target, name, **kwargs)
+        mock = patcher.start()
+        self.addCleanup(patcher.stop)
+        return mock
+
+    def run_verifier(self):
+        return native.verify_current_circles(str(self.path), self.space_id)
+
+    def test_matches_all_circles_in_any_order(self):
+        result = self.run_verifier()
+        self.assertEqual(result['state'], 'circles_verified')
+        self.assertEqual(result['circle_count'], 2)
+        self.inspect.assert_called_once_with(str(self.path), space_id=self.space_id, limit=64)
+        self.query.assert_called_once_with()
+
+    def test_host_does_not_verify_wrong_drawing_space_or_geometry(self):
+        different_dir = self.path.parent / 'other'
+        different_dir.mkdir()
+        same_name = different_dir / self.path.name
+        same_name.write_bytes(self.path.read_bytes())
+        for delta, reason in [
+            ({'document_path': str(same_name)}, 'different_or_unsaved_document'),
+            ({'space_name': 'Paper2'}, 'drawing_space_mismatch'),
+            ({'truncated': True}, 'native_query_incomplete'),
+            ({'circles': self.receipt['circles'][:1]}, 'circle_count_mismatch'),
+            ({'circles': [self.receipt['circles'][0]] * 2}, 'circle_geometry_mismatch'),
+            ({'circles': [self.receipt['circles'][0], {'center': [20, 30], 'radius': 10}]}, 'invalid_circle_receipt'),
+        ]:
+            with self.subTest(reason=reason):
+                self.query.return_value = {**self.receipt, **delta}
+                result = self.run_verifier()
+                self.assertEqual(result['state'], 'not_verified')
+                self.assertEqual(result['reason'], reason)
+
+    def test_disk_baseline_must_not_change_during_native_query(self):
+        def changed_while_reading():
+            self.path.write_bytes(b'changed snapshot')
+            return self.receipt
+
+        self.query.side_effect = changed_while_reading
+        self.assertEqual(self.run_verifier()['reason'], 'exb_baseline_changed')
+
+    def test_incomplete_disk_reader_does_not_request_native_query(self):
+        self.baseline['circle_edit_coverage'] = False
+        self.assertEqual(self.run_verifier()['reason'], 'exb_baseline_incomplete')
+        self.query.assert_not_called()
+
+    def test_unloaded_plugin_returns_actionable_failure(self):
+        self.query.return_value = {'state': 'not_started', 'reason': 'plugin_not_connected'}
+        result = self.run_verifier()
+        self.assertEqual((result['state'], result['reason']), ('not_verified', 'plugin_not_connected'))
 
 
 class NativeStdioTests(unittest.IsolatedAsyncioTestCase):
