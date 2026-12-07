@@ -84,6 +84,23 @@ class WindowWorkflowTests(TestCase):
             self.assertEqual(first.read_bytes(), b"first")
             self.assertEqual(second.read_bytes(), b"second")
 
+    def test_crx_open_never_falls_back_or_sends_zoom_shortcuts(self):
+        path = r'C:\work\零件.exb'
+        unknown = {'success': False, 'state': 'outcome_unknown', 'request_id': 'pending', 'backend': 'crx'}
+        with (patch.object(server.native, 'open_exb', return_value=unknown) as crx,
+              patch.object(server.controller, 'open_drawing', return_value={'success': True}) as desktop,
+              patch.object(server.controller, 'zoom_extents') as zoom):
+            result = server.caxa_open_drawing(path, zoom_extents=True)
+            self.assertEqual(result['request_id'], 'pending')
+            self.assertFalse(result['zoom_command_sent'])
+            crx.assert_called_once_with(path)
+            desktop.assert_not_called()
+            zoom.assert_not_called()
+            self.assertEqual(server.caxa_open_drawing(path, use_window=True)['backend'], 'window')
+            desktop.assert_called_once_with(path)
+            self.assertEqual(server.caxa_open_drawing(r'C:\work\零件.dxf')['backend'], 'window')
+            crx.assert_called_once()
+
     def test_exb_save_targets_only_the_confirmed_active_copy(self):
         window = 123
         controller = caxa_controller.CAXAController()

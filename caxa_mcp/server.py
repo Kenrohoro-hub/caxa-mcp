@@ -18,12 +18,15 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import dxf_workflow, exb_workflow
+from caxa_mcp import dxf_workflow, exb_workflow, native
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
 # Initialize FastMCP Server
 mcp = FastMCP("caxa-cad-server")
+mcp.add_tool(native.caxa_native_status)
+mcp.add_tool(native.caxa_native_query)
+mcp.add_tool(native.verify_current_circles, name="caxa_native_verify_circles")
 
 # Keep writable drawing and CAXA preview files separate for this server session.
 _session_dir = tempfile.TemporaryDirectory(prefix="caxa-mcp-", ignore_cleanup_errors=True)
@@ -58,9 +61,9 @@ def _get_or_create_engine() -> CADEngine:
 def caxa_status() -> Dict[str, Any]:
     """
     Check CAXA CAD installation and process status on the host machine.
-    Returns executable path, whether running, active window title, and process IDs.
+    Returns executable path, window state, and separate CRX connection status.
     """
-    return controller.get_status()
+    return {**controller.get_status(), "crx": native.caxa_native_status()}
 
 
 @mcp.tool()
@@ -361,20 +364,27 @@ def caxa_draw_parametric_part(
 def caxa_open_drawing(
     file_path: Optional[str] = None,
     zoom_extents: bool = False,
+    use_window: bool = False,
 ) -> Dict[str, Any]:
+    """Open a drawing in CAXA. EXB uses CRX by default; it requires CAXA 2027 and a loaded CRX module.
+
+    CRX verifies the active document path. It never retries through the desktop if unavailable or the result is unknown.
+    Use use_window=True only to explicitly use the desktop route for EXB. DXF/DWG and generated previews use that route.
+    zoom_extents sends a shortcut only on the desktop route.
     """
-    Open any CAD drawing (.dxf, .dwg, .exb) inside CAXA CAD.
-    If file_path is omitted, opens a preview copy of the current generated drawing.
-    If zoom_extents is true, also try sending the Z/E shortcuts after opening.
-    """
+    if file_path and Path(file_path).suffix.lower() == ".exb" and not use_window:
+        result = native.open_exb(file_path)
+        if zoom_extents:
+            result.update(zoom_command_sent=False, zoom_reason="not_available_via_crx")
+        return result
     result = controller.open_drawing(file_path) if file_path else _open_generated_file(active_dxf_path)
+    result["backend"] = "window"
     if zoom_extents:
         hwnd = result["status"]["main_hwnd"]
         result["zoom_command_sent"] = bool(
             result["success"] and hwnd and controller.zoom_extents(int(hwnd, 16))
         )
     return result
-
 
 @mcp.tool()
 def caxa_send_command(command: str) -> Dict[str, Any]:
@@ -529,9 +539,9 @@ def caxa_inspect_exb(
 
 def _open_exb_copy(path: str) -> dict[str, Any]:
     try:
-        return controller.open_drawing(path)
-    except (OSError, RuntimeError) as exc:
-        return {"success": False, "requested_file": path, "error": str(exc)}
+        return native.open_exb(path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return {"success": False, "backend": "crx", "requested_file": path, "error": str(exc)}
 
 
 @mcp.tool()
@@ -549,7 +559,7 @@ def caxa_prepare_exb_hole_resize(
     """Prepare a native EXB working copy for one to four explicitly identified circles.
 
     Pass the revision and stored [x, y] centers from caxa_inspect_exb, and a new output path.
-    With open_in_caxa, open only the prepared working copy and return a separate window receipt.
+    With open_in_caxa, open only the prepared working copy via CRX and return a separate receipt.
     Confirm the targets and edit them via CAXA's UI. This tool does not edit geometry, the original,
     or the final path.
     """
@@ -586,7 +596,7 @@ def caxa_verify_exb_hole_resize(edit_id: str, reopen_in_caxa: bool = False) -> d
 
     Save the working copy in CAXA first. Checks stored circles and supported basic geometry. Flags
     potential old diameter text but does not validate annotations or CAXA rendering. Set
-    reopen_in_caxa to request a fresh open of the published output, reported separately.
+    reopen_in_caxa to request a fresh CRX open of the published output, reported separately.
     """
     global _pending_exb_edit
     result = exb_workflow.verify_hole_resize(_exb_edit(edit_id))

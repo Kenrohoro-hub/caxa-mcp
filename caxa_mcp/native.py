@@ -1,4 +1,4 @@
-"""Read-only CAXA 2027 CRX service. No DXF or desktop automation fallback."""
+"""CAXA 2027 CRX document opening and inspection, without a desktop fallback."""
 import json
 import math
 from pathlib import Path
@@ -52,7 +52,12 @@ class PipeFailure(Exception):
         super().__init__(state)
 
 
-def _exchange(pid, op, key, timeout=1.0):
+def _exchange(pid, op, key, timeout=1.0, *, path: Path | None = None):
+    data = json.dumps([op, key], separators=(',', ':')).encode('ascii')
+    if path is not None:
+        data += b'\n' + str(path).encode('utf-8')
+    if len(data) > 4096:
+        raise PipeFailure('exb_path_too_long')
     name = rf'\\.\pipe\caxa-mcp-crx-v2-{pid}'
     deadline = time.monotonic() + timeout
     while True:
@@ -69,7 +74,6 @@ def _exchange(pid, op, key, timeout=1.0):
     try:
         if win32pipe.GetNamedPipeServerProcessId(h) != pid:
             raise PipeFailure('wrong_pipe_owner')
-        data = json.dumps([op, key], separators=(',', ':')).encode('ascii')
         attempted = True
         win32file.WriteFile(h, data)
         while time.monotonic() < deadline:
@@ -92,7 +96,7 @@ def _exchange(pid, op, key, timeout=1.0):
 
 @mcp.tool()
 def caxa_native_status(request_id: str | None = None) -> dict:
-    """Check the real CAXA process, CRX connection, or the receipt for a specific query."""
+    """Check the real CAXA process, CRX connection, or the receipt for a specific request."""
     key = _key(request_id) if request_id else _ZERO
     host = _host()
     if host['state'] != 'host_found':
@@ -104,20 +108,12 @@ def caxa_native_status(request_id: str | None = None) -> dict:
     return {**host, **receipt, 'plugin_connected': True}
 
 
-@mcp.tool()
-def caxa_native_query(request_id: str | None = None) -> dict:
-    """Read up to 64 circles in the active CAXA drawing space via CRX. No edits, saves, or document switches.
-
-    Results include the drawing path, space name, circle geometry and whether the scan was limited.
-    To retrieve a pending receipt, use caxa_native_status with the returned request_id.
-    """
-    key = _key(request_id) if request_id is not None else uuid4().hex
-    host = _host()
+def _submit(host: dict, key: str, op: str, path: Path | None = None) -> dict:
     if host['state'] != 'host_found':
         return {**host, 'request_id': key, 'execution': 'not_started'}
     pid = host['pid']
     try:
-        receipt = _exchange(pid, 'query', key)
+        receipt = _exchange(pid, op, key, path=path) if path is not None else _exchange(pid, op, key)
     except PipeFailure as e:
         return {'state': 'outcome_unknown' if e.attempted else 'not_started', 'reason': e.state, 'request_id': key, 'pid': pid}
     deadline = time.monotonic() + 12
@@ -137,8 +133,69 @@ def caxa_native_query(request_id: str | None = None) -> dict:
     return receipt
 
 
+def _same_path(actual, expected: Path) -> bool:
+    if not isinstance(actual, str) or not actual:
+        return False
+    try:
+        path = Path(actual)
+        return path.is_absolute() and str(path.resolve(strict=True)) == str(expected)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+@mcp.tool()
+def caxa_native_query(
+    request_id: str | None = None, expected_path: str | None = None, expected_space: str | None = None,
+) -> dict:
+    """Read up to 64 independent circles on the active CAXA page via CRX, without switching or editing it.
+
+    Supply expected_path (existing file) and/or expected_space to reject results from another drawing or page.
+    Use caxa_native_status with request_id to check a pending receipt without submitting again.
+    """
+    key = _key(request_id) if request_id is not None else uuid4().hex
+    target = Path(expected_path).expanduser().resolve(strict=True) if expected_path is not None else None
+    receipt = _submit(_host(), key, 'query')
+    if receipt['state'] == 'queried':
+        reason = None
+        if target is not None and not _same_path(receipt.get('document_path'), target):
+            reason = 'different_or_unsaved_document'
+        elif expected_space is not None and receipt.get('space_name') != expected_space:
+            reason = 'drawing_space_mismatch'
+        if reason is not None:
+            return {**{k: v for k, v in receipt.items() if k != 'circles'}, 'state': 'not_verified', 'reason': reason}
+    return receipt
+
+
+def open_exb(file_path: str) -> dict:
+    """Ask the CRX document manager to open a known EXB path; never fall back to desktop input."""
+    path = exb_workflow._exb_path(file_path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() != '.exb':
+        raise ValueError(f'Not an existing EXB file: {path}')
+    status = caxa_native_status()
+    if status['state'] != 'ready':
+        receipt = {**status, 'request_id': None, 'execution': 'not_started'}
+    elif 'open_exb' not in status.get('capabilities', []):
+        receipt = {'state': 'not_started', 'reason': 'plugin_update_required',
+                   'plugin_version': status.get('plugin_version')}
+    else:
+        receipt = _submit({**status, 'state': 'host_found'}, uuid4().hex, 'open', path)
+    if receipt['state'] == 'opened' and (not _same_path(receipt.get('document_path'), path)
+                                        or type(receipt.get('already_open')) is not bool):
+        receipt = {**receipt, 'state': 'failed', 'reason': 'active_document_not_confirmed'}
+    success = receipt['state'] == 'opened'
+    return {**receipt, 'success': success, 'backend': 'crx', 'requested_file': str(path),
+            'opened_file': str(path) if success else None, 'reused_instance': bool(status.get('host_running')),
+            'already_open': receipt['already_open'] if success else None,
+            **({} if success else {'error': receipt.get('reason', receipt['state'])})}
+
+
+@mcp.tool(name='caxa_native_verify_circles')
 def verify_current_circles(file_path: str, space_id: int) -> dict:
-    """Compare a complete CRX read with the independently decoded disk snapshot."""
+    """Compare the active page's path, name and every independent circle with an EXB disk snapshot.
+
+    Pass an existing EXB path and its space_id from caxa_inspect_exb. Requires the optional EXB reader.
+    This does not open, switch, or save a drawing. A truncated or incomplete result does not pass.
+    """
     def fail(reason, **fields):
         return {'state': 'not_verified', **fields, 'reason': reason}
 
@@ -164,12 +221,7 @@ def verify_current_circles(file_path: str, space_id: int) -> dict:
         return fail('plugin_update_required', **report)
     actual_path = receipt['document_path']
     report.update(document_path=actual_path, space_name=receipt['space_name'], request_id=receipt.get('request_id'))
-    try:
-        active_path = Path(actual_path or '')
-        is_expected = active_path.is_absolute() and active_path.resolve(strict=True) == path
-    except (OSError, RuntimeError, TypeError, ValueError):
-        is_expected = False
-    if not is_expected:
+    if not _same_path(actual_path, path):
         return fail('different_or_unsaved_document', **report)
     if receipt['space_name'] != space:
         return fail('drawing_space_mismatch', **report)

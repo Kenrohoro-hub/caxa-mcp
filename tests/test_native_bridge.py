@@ -38,8 +38,9 @@ class NativeHostTests(unittest.TestCase):
 
 
 class BridgeTests(unittest.TestCase):
-    def test_real_windows_pipe_restricted_logon_and_query_receipt(self):
+    def test_real_windows_pipe_restricted_logon_and_utf8_open_receipt(self):
         pid, key = os.getpid(), uuid4().hex
+        path = Path(r'C:\Test\带 空格的图.exb')
         name = rf'\\.\pipe\caxa-mcp-crx-v2-{pid}'
         token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)
         try:
@@ -71,8 +72,8 @@ class BridgeTests(unittest.TestCase):
                     if win32pipe.PeekNamedPipe(pipe, 0)[1]:
                         _, data = win32file.ReadFile(pipe, 128)
                         seen.append(data)
-                        body = {'request_id': key, 'protocol': 2, 'pid': pid, 'state': 'queried',
-                                'circles': [{'center': [20, 30, 0], 'radius': 10}], 'truncated': False}
+                        body = {'request_id': key, 'protocol': 2, 'pid': pid, 'state': 'opened',
+                                'document_path': str(path), 'already_open': False}
                         win32file.WriteFile(pipe, json.dumps(body).encode())
                         return
                     finished.wait(.01)
@@ -82,11 +83,10 @@ class BridgeTests(unittest.TestCase):
         thread = threading.Thread(target=peer, daemon=True)
         thread.start()
         try:
-            with patch.object(native, '_host', return_value={'pid': pid, 'state': 'host_found'}):
-                result = native.caxa_native_query(key)
-            self.assertEqual(result['state'], 'queried')
-            self.assertEqual(result['circles'], [{'center': [20, 30, 0], 'radius': 10}])
-            self.assertEqual(seen, [f'["query","{key}"]'.encode()])
+            result = native._submit({'pid': pid, 'state': 'host_found'}, key, 'open', path)
+            self.assertEqual(result['state'], 'opened')
+            self.assertEqual(result['document_path'], str(path))
+            self.assertEqual(seen, [f'["open","{key}"]\n{path}'.encode('utf-8')])
         finally:
             finished.set()
             thread.join(timeout=2)
@@ -131,6 +131,63 @@ class BridgeTests(unittest.TestCase):
                 native.caxa_native_query('../bad')
             x.assert_not_called()
 
+
+class OpenControlTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name).resolve() / '工作 图.exb'
+        self.path.touch()
+        self.ready = {'state': 'ready', 'host_running': True, 'pid': 777,
+                      'capabilities': ['query_current_circles', 'open_exb'], 'plugin_version': '0.5'}
+
+    def test_missing_or_old_crx_or_ambiguous_host_does_not_attempt_open(self):
+        for status, reason in [
+            ({'state': 'host_not_unique_or_unverified'}, 'host_not_unique_or_unverified'),
+            ({'state': 'plugin_not_connected'}, 'plugin_not_connected'),
+            ({**self.ready, 'capabilities': ['query_current_circles']}, 'plugin_update_required'),
+        ]:
+            with (self.subTest(reason=reason), patch.object(native, 'caxa_native_status', return_value=status),
+                  patch.object(native, '_submit') as submit):
+                result = native.open_exb(str(self.path))
+                self.assertFalse(result['success'])
+                self.assertEqual(result['error'], reason)
+                self.assertIsNone(result['opened_file'])
+                submit.assert_not_called()
+
+    def test_open_receipt_requires_actual_full_path_and_preserves_unknown_outcome(self):
+        other = self.path.parent / 'other' / self.path.name
+        other.parent.mkdir()
+        other.touch()
+        for receipt, state in [
+            ({'state': 'opened', 'document_path': str(other), 'already_open': False}, 'failed'),
+            ({'state': 'outcome_unknown', 'request_id': 'pending'}, 'outcome_unknown'),
+            ({'state': 'opened', 'document_path': str(self.path), 'already_open': False}, 'opened'),
+        ]:
+            with (self.subTest(state=state), patch.object(native, 'caxa_native_status', return_value=self.ready),
+                  patch.object(native, '_submit', return_value=receipt) as submit):
+                result = native.open_exb(str(self.path))
+                self.assertEqual(result['state'], state)
+                self.assertEqual(result['success'], state == 'opened')
+                self.assertEqual(result['opened_file'], str(self.path) if result['success'] else None)
+                submit.assert_called_once()
+                self.assertEqual(submit.call_args.args[2:], ('open', self.path))
+                if state == 'outcome_unknown':
+                    self.assertEqual(result['request_id'], 'pending')
+
+    def test_query_refuses_wrong_drawing_or_page_without_returning_its_circles(self):
+        receipt = {'state': 'queried', 'document_path': str(self.path), 'space_name': 'Paper1', 'circles': []}
+        other = self.path.with_name('other.exb')
+        other.touch()
+        with patch.object(native, '_host'), patch.object(native, '_submit', return_value=receipt):
+            match = native.caxa_native_query(expected_path=str(self.path), expected_space='Paper1')
+            self.assertEqual(match, receipt)
+            wrong_page = native.caxa_native_query(expected_path=str(self.path), expected_space='Paper2')
+            wrong_path = native.caxa_native_query(expected_path=str(other))
+            self.assertEqual(wrong_page['reason'], 'drawing_space_mismatch')
+            self.assertEqual(wrong_path['reason'], 'different_or_unsaved_document')
+            for result in (wrong_page, wrong_path):
+                self.assertNotIn('circles', result)
 
 class CircleVerificationTests(unittest.TestCase):
     def setUp(self):
@@ -218,4 +275,4 @@ class NativeStdioTests(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 self.assertEqual({tool.name for tool in (await session.list_tools()).tools},
-                                 {'caxa_native_status', 'caxa_native_query'})
+                                 {'caxa_native_status', 'caxa_native_query', 'caxa_native_verify_circles'})

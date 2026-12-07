@@ -1,5 +1,6 @@
 #include "StdAfx.h"
 #include "crxdocman.h"
+#include "crxedcds.h"
 #include <oleauto.h>
 #include "dbents.h"
 #include "dbsymtb.h"
@@ -107,6 +108,48 @@ std::string query_current_circles() {
         }
         result << "],\"scanned_entities\":" << scanned << ",\"truncated\":" << (it->done() ? "false" : "true");
         return result.str();
+    } catch (const QueryError& error) {
+        return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
+    } catch (...) {
+        return "\"state\":\"failed\",\"reason\":\"host_exception\"";
+    }
+}
+
+std::string open_exb(const std::wstring& path) {
+    try {
+        auto manager = crxDocManager;
+        if (!manager || !manager->isApplicationContext())
+            return "\"state\":\"not_started\",\"reason\":\"application_context_unavailable\"";
+        auto expected = [&](CRxApDocument* document) {
+            const auto name = document ? document->fileName() : nullptr;
+            return name && CompareStringOrdinal(name, -1, path.c_str(), -1, TRUE) == CSTR_EQUAL;
+        };
+        const auto frame = crxMainWnd();
+        if (!frame || !IsWindowEnabled(frame))
+            return "\"state\":\"not_started\",\"reason\":\"host_window_unavailable_or_modal\"";
+        auto active = manager->mdiActiveDocument();
+        auto existing = expected(active) ? active : nullptr;
+        if (!existing) {
+            const std::unique_ptr<CRxApDocumentIterator> docs(manager->newAcApDocumentIterator());
+            if (!docs) return "\"state\":\"not_started\",\"reason\":\"document_list_unavailable\"";
+            for (; !docs->done(); docs->step()) {
+                auto doc = docs->document();
+                if (expected(doc)) { existing = doc; break; }
+            }
+        }
+        if (!existing || active != existing) {
+            const auto attrs = GetFileAttributesW(path.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)))
+                return "\"state\":\"not_started\",\"reason\":\"exb_file_unavailable\"";
+            // CAXA 2027 implements path-based open, but not activateDocument.
+            check(manager->appContextOpenDocument(path.c_str()), "open_exb");
+        }
+        active = manager->mdiActiveDocument();
+        const auto active_path = quote(active ? active->fileName() : nullptr);
+        if (!expected(active) || (existing && active != existing))
+            return "\"state\":\"failed\",\"reason\":\"active_document_not_confirmed\",\"document_path\":" + active_path;
+        return std::string("\"state\":\"opened\",\"already_open\":") + (existing ? "true" : "false") +
+               ",\"document_path\":" + active_path;
     } catch (const QueryError& error) {
         return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
     } catch (...) {

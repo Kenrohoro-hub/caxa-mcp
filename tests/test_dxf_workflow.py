@@ -105,6 +105,7 @@ class DxfMcpWorkflowTests(unittest.IsolatedAsyncioTestCase):
                         "caxa_generate_flange_dxf", "caxa_inspect_dxf", "caxa_preview_hole_resize",
                         "caxa_apply_hole_resize", "caxa_inspect_exb", "caxa_prepare_exb_hole_resize",
                         "caxa_save_exb_working_copy", "caxa_verify_exb_hole_resize",
+                        "caxa_native_status", "caxa_native_query", "caxa_native_verify_circles",
                     })
 
                     async def call(tool, **arguments):

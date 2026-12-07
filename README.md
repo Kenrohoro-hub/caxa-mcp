@@ -32,14 +32,14 @@
 ## 🌟 核心特性 (Key Features)
 
 - **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
-- **开发版另有 4 个原生 EXB 工作流工具**：离线查圆、准备改径副本、请求 CAXA 保存、从磁盘读回核对后交付。
+- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读当前页的独立圆并核对磁盘。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
   - 完美适配 A0、A1、A2、A3、A4 横竖版图幅。
 - **CAXA CAD 深度进程与窗口联动**：
   - 从环境变量或 Windows 安装信息定位 CAXA 电子图板（`CDRAFT_M.exe`）；
-  - 优先在现有 CAXA 实例中打开图纸，并核对窗口标题后返回结果；
+  - EXB 默认经 CRX 打开，并核对活动文档完整路径；DXF、DWG 与生成预览仍用窗口路线；
   - 自动预览打开带版本编号的临时 DXF，生成工具可继续写源 DXF；
   - 可保存 CAXA 窗口 PNG，也可通过 MCP 直接返回 PNG。
 - **解决字体缺失弹窗**：
@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。原有 **EXB** 流程由 `ezexb` 定位和读回核验，由人在 CAXA 里修改工作副本；不直接改写 EXB 二进制。Agent 通过独立的 [CAXA 2027 CRX 入口](native/README.md) 只读查询活动页的独立圆；此入口尚未开放原生出图、改图和保存。
+> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。改径仍在 CAXA 界面操作工作副本；不直接改写 EXB 二进制，也未开放 CRX 出图、改图或保存。
 
 ```mermaid
 graph TD
@@ -67,10 +67,12 @@ graph TD
         Workflow -->|读取、另存、读回核验| DXF[DXF 文件]
         Server --> NativeCheck[EXB 查图、准备副本、读回核验]
         NativeCheck -->|只读| EXB[EXB 工作副本]
+        Server --> CRX[CAXA 2027 CRX 模块]
         Server --> Controller[CAXA 窗口操作]
     end
 
-    Controller -->|打开或截图| CAXA[CAXA 电子图板]
+    CRX -->|SDK 打开 EXB、查询当前页| CAXA[CAXA 电子图板]
+    Controller -->|DXF 或 DWG 预览、截图| CAXA
     DXF -.->|按需打开副本| CAXA
     CAXA -->|编辑并原生保存| EXB
 ```
@@ -127,13 +129,13 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 
 | 工具名 | 说明 | 核心参数 |
 | :--- | :--- | :--- |
-| `caxa_status` | 检查本机 CAXA 安装状态、进程运行状态与窗口标题 | 无 |
+| `caxa_status` | 检查本机 CAXA 安装、窗口及 CRX 连接状态 | 无 |
 | `caxa_launch` | 启动配置的 CAXA 电子图板，或激活它的窗口 | 无 |
 | `caxa_create_drawing` | 新建一张带有 GB 标准图框与标题栏的全新图纸 | `paper_size` (A0~A4), `title`, `part_no`, `material`, `scale_text` |
 | `caxa_draw_primitives` | 批量绘制几何图元（直线、圆、圆弧、矩形、多段线、文字等） | `primitives` (图元列表), `auto_save` |
 | `caxa_draw_dimension` | 绘制标准机械尺寸标注（线性尺寸、直径尺寸、半径尺寸） | `dim_type` (HORIZONTAL/VERTICAL/ALIGNED/DIAMETER/RADIUS), `points` |
 | `caxa_draw_parametric_part` | 参数化快速绘制标准机械零件 | `part_type` (stepped_shaft / flange / plate), `params` |
-| `caxa_open_drawing` | 在 CAXA 中打开 DXF、DWG 或 EXB，返回是否确认加载 | `file_path`, `zoom_extents`（可选，尝试发送 Z/E 快捷键） |
+| `caxa_open_drawing` | EXB 默认由 CRX 打开并核对路径；DXF、DWG、生成预览仍用窗口路线 | `file_path`；`zoom_extents` 仅在窗口路线生效；`use_window=true` 可明确为 EXB 选择窗口路线 |
 | `caxa_send_command` | 向 CAXA 窗口发送 CAD 命令快捷键或执行宏 | `command_string`, `press_enter` |
 | `caxa_capture_screen` | 原分辨率截图保存到本地，返回文件路径 | `output_path` |
 | `caxa_capture_view` | 将 CAXA 窗口原分辨率 PNG 直接返回给 MCP 客户端 | 无 |
@@ -142,6 +144,13 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_inspect_dxf` | 只读查询模型空间的平面圆和文字、尺寸；返回匹配总数和本页数量 | `file_path`、`window`、`diameter`、`layer`、`text_contains`、`offset`、`limit` |
 | `caxa_preview_hole_resize` | 定位一个四孔均布组，列出候选和可能仍在引用旧孔径的标注；不写文件 | `file_path`、`window`、`old_diameter`、`new_diameter`；可选 `pattern_center`、`pcd`、`layer` |
 | `caxa_apply_hole_resize` | 按预览另存新的 DXF，读回核对孔径、孔心和其他圆 | `preview_id`、`output_path` |
+| `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
+| `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |
+| `caxa_save_exb_working_copy` | 确认活动图为工作副本后请求窗口保存；不代表保存成功 | `edit_id` |
+| `caxa_verify_exb_hole_resize` | 读回核验并发布成品；可用 CRX 打开成品，单独报告结果 | `edit_id`；可选 `reopen_in_caxa` |
+| `caxa_native_status` | 检查 CRX 版本、能力，或查询已有操作回执 | 可选 `request_id` |
+| `caxa_native_query` | 读取当前页独立圆；可用完整路径及页名核对结果 | 可选 `expected_path`、`expected_space`、`request_id` |
+| `caxa_native_verify_circles` | 用 EXB 文件的指定图纸空间逐圆核对 CAXA 中的活动页 | `file_path`、`space_id` |
 
 CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出字体替换等对话框，先在 CAXA 中处理，再重试工具。打开失败时查看返回的 `error`。
 
@@ -149,12 +158,16 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ---
 
-## 离线 DXF 快速上手（本地开发版）
+## 本地开发版连接
 
-用下列字段连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径；也可使用另一个已装项目依赖的 Python。修改客户端配置后重新连接，开发版工具清单应有 19 项。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 22 项工具；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`
+
+[CRX 加载、打开 EXB 与读图验收](native/README.md)。图板须在本机运行并加载新模块；插件未连接、宿主不唯一或打开结果不明时，不自动改用窗口路线。
+
+## 离线 DXF 快速上手（本地开发版）
 
 1. 用 `caxa_generate_flange_dxf` 指定一个尚不存在的 `.dxf` 路径（目录须已存在）及图号、材料。默认外径 160、内径 50、厚度 20、分度圆 Ø120、四孔 Ø10，单位为毫米。模板放不下会拒绝输出，不自动改变比例或零件尺寸。
 2. 用 `caxa_inspect_dxf` 查源图。`window` 是 `[[左, 下], [右, 上]]`，按圆心筛选；文字在模型空间单独搜索。`match_count` 是筛选后的总数，`returned_count` 是本页数量，可用 `next_offset` 继续读。未声明为毫米的图纸可查图，但不会假定单位来改孔。
@@ -165,20 +178,20 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 原生 EXB 改孔径（本地开发版）
 
-先用本地源码启动 MCP（见上节连接字段）。在项目环境安装 `ezexb` 扩展依赖：
+先用[本地开发版连接](#本地开发版连接)。在项目环境安装 `ezexb` 扩展依赖：
 
 ```powershell
 uv pip install --python .\.venv\Scripts\python.exe -e '.[exb]'
 ```
 
-只读与核验不需要打开 CAXA。编辑需要可操作的 CAXA 桌面和有权限控制它的 Agent。建议先用一张测试图：一组四个 Ø10 的独立圆、一个同为 Ø10 的干扰圆，再放一条写着 `4×Ø10` 的文字。各数值按图纸自身单位解释，不自动认定为毫米。
+本节的离线读取与磁盘核验不需要打开 CAXA。实际改径和保存仍依赖可操作的 CAXA 桌面。建议先用一张测试图：一组四个 Ø10 的独立圆、一个同为 Ø10 的干扰圆，再放一条写着 `4×Ø10` 的文字。各数值按图纸自身单位解释，不自动认定为毫米。
 
 | 步骤 | 操作 |
 | --- | --- |
 | 1. 查图 | `caxa_inspect_exb` 查询指定图纸空间（`space_id`）的独立圆，按直径、图层或区域缩小候选。记录 `revision` 和四个目标的 `[x,y]`。`circle_edit_coverage=false` 时不要改；仅标注语义尚未解释的情况会单独列诊断。 |
-| 2. 准备副本 | `caxa_prepare_exb_hole_resize` 传入 `source_revision`、`centers`、`old_diameter=10`、`new_diameter=12` 和新的 `output_path`。有同位圆、源图变更或目标不唯一时会停止。`open_in_caxa=true` 可直接打开 `working_path`；窗口结果另列，不影响副本。 |
+| 2. 准备副本 | `caxa_prepare_exb_hole_resize` 传入 `source_revision`、`centers`、`old_diameter=10`、`new_diameter=12` 和新的 `output_path`。有同位圆、源图变更或目标不唯一时会停止。`open_in_caxa=true` 通过 CRX 打开 `working_path`；打开结果另列，不影响副本。 |
 | 3. 在 CAXA 编辑并保存 | 只在返回的工作副本、指定图纸空间改圆，逐一核对选中的圆心与原半径，修改已有圆的半径（Ø12 对应 R6），不要删圆重画。无法确认对象则停。退出正在编辑的对话框，调用 `caxa_save_exb_working_copy` 或在该副本中使用 CAXA 的保存功能。`save_requested` 只表示发送了保存操作。 |
-| 4. 核验与重开 | `caxa_verify_exb_hole_resize` 传同一连接的 `edit_id`，可选 `reopen_in_caxa=true`。只有磁盘读回通过才会写到原先约定的 `output_path`；如果 CAXA 重开失败，已核验的成品保留，窗口失败单独报告。还要在 CAXA 里量径并复核标注与关联视图。 |
+| 4. 核验与重开 | `caxa_verify_exb_hole_resize` 传同一连接的 `edit_id`，可选 `reopen_in_caxa=true`。只有磁盘读回通过才会写到原先约定的 `output_path`；如果 CRX 打开失败，已核验的成品保留，打开失败单独报告。还要在 CAXA 里量径并复核标注与关联视图。 |
 
 - `circles_verified` 表示从副本读回核对了目标圆、其他存储圆及结果列出的基本几何类型，不表示标注、块实例、样式、剖视等都已核对。`possible_old_diameter_annotations` 是对部分旧孔径文字的提示，结果为空也不能跳过复核。程序不会自动替你改标注。
 - 如果 CAXA 保存成 `ezexb` 不支持的图纸版本，保留工作副本并在 CAXA 中选择能读取的 **原生 EXB** 版本另存，仍用该工作副本路径核验。不要把试验文件覆盖到源图。没有通过核验不会产生最终交付文件；可先检查或保留 `working_path` 中的手动结果。每个 MCP 连接只保留最近一次计划。关闭工作副本后，可清理其所在的独立 `caxa-exb-*` 文件夹。
