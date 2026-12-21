@@ -132,6 +132,11 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
     auto reads offline for naming only; any field request needs CAXA 2027 + CRX 0.7. No unsaved UI edits,
     sign-off, template replacement, overwrite or partial publication. Unchanged files keep their original bytes.
     """
+    return _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id)
+
+
+def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id,
+               *, workbook=None):
     if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
         raise ValueError('Unsupported naming or source mode.')
     root, output = Path(folder_path).expanduser(), Path(output_folder).expanduser()
@@ -168,6 +173,8 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
                 changes, payload = sheets._field_request(before, before['space_name'],
                     {**(title_fields or {}), **patch.get('title_fields', {})},
                     {**(frame_fields or {}), **patch.get('frame_fields', {})})
+                if workbook is not None:
+                    workbook.check_row(name, row['source_revision'], before['space_name'], changes)
                 row['changes'] = changes
                 updates = {c['name']: c['new'] for c in changes if c['section'] == 'title'}
                 fields = [{**f, 'value': updates.get(f['name'], f['value'])} for f in before['title'] or []]
@@ -186,6 +193,8 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
     plan = {'folder_path': str(root), 'output_folder': str(output), 'recursive': recursive, 'source': mode,
             'naming': naming, 'file_count': len(rows), 'drawings': rows, 'scan_complete': True,
             'input_scope': 'saved_file_only_not_unsaved_edits', 'published': False}
+    if workbook is not None:
+        plan.update(workbook_path=str(workbook.path), workbook_revision=workbook.revision)
     blocked = sum(bool(row['issues']) for row in rows)
     if blocked:
         return {**plan, 'state': 'batch_blocked', 'blocked_count': blocked}
@@ -196,6 +205,8 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
             raise ValueError('Drawing set or output parent changed. Preview again.')
         for row in rows:
             _read_unchanged(jobs[row['file']][0], row['source_revision'])
+        if workbook is not None:
+            workbook.check_unchanged()
 
     key = exb._revision(json.dumps([plan, source, title_fields, frame_fields, files], sort_keys=True).encode())
     if preview_id is None:

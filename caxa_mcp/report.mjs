@@ -107,10 +107,43 @@ function bom(report) {
   checks.push({name,row:1,col:1,data:[[title]]}, {name,row:7,col:1,data:[labels,...data]}, {name,row:5,col:2,data:[[total??'不合计']]});
 }
 async function main() {
+  if (process.argv[2]==='--read-title') {
+    const input=await SpreadsheetFile.importXlsx(readFileSync(0));
+    const tabs=input.worksheets.items;
+    if (tabs.length!==2) throw Error('Expected exactly two title workbook sheets.');
+    const result=tabs.map(sheet=>{
+      const grid=sheet.getUsedRange(true);
+      if (!grid || grid.rowIndex!==0 || grid.columnIndex!==0 || grid.rowCount>129 || grid.columnCount>19) {
+        throw Error(`Invalid title grid in ${sheet.name}`);
+      }
+      const values=grid.values, formulas=grid.formulas;
+      for (const [i,row] of values.entries()) for (const [j,v] of row.entries()) {
+        if (formulas[i][j] || (v!=null && typeof v!=='string')) {
+          throw Error(`Use literal text in ${sheet.name}!${column(j+1)}${i+1}. No formulas, numbers or dates.`);
+        }
+      }
+      return {name:sheet.name, data:values.map(row=>row.map(v=>v??''))};
+    });
+    process.stdout.write(JSON.stringify(result));
+    return;
+  }
   const report=JSON.parse(readFileSync(0,'utf8'));
   if (report.tabs) {
     for (const [index, tab] of report.tabs.entries()) {
       const sheet=records(tab.name, tab.headers, tab.rows, index+1);
+      if (report.titleWorkbook) {
+        const body=sheet.getRangeByIndexes(1,0,tab.rows.length,tab.headers.length);
+        body.setNumberFormat('@');
+        if (index===0) {
+          const edits=sheet.getRangeByIndexes(1,2,tab.rows.length,tab.headers.length-2);
+          edits.format.fill='#FFF2CC';
+          edits.format.font={size:10,color:'#194B91'};
+          for (let c=2;c<tab.headers.length;c++) {
+            const field=body.getColumn(c);
+            field.format.columnWidth=Math.max(24,field.format.columnWidth);
+          }
+        }
+      }
       if (tab.name==='待核对') sheet.getRange(`B2:B${tab.rows.length+1}`).format.fill='#FFF0CA';
     }
   } else bom(report);

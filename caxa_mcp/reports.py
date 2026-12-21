@@ -45,26 +45,30 @@ def _node():
     root = Path.home() / '.cache' / 'codex-runtimes' / 'codex-primary-runtime' / 'dependencies' / 'node'
     node = Path(os.environ.get('CAXA_REPORT_NODE') or root / 'bin' / ('node.exe' if os.name == 'nt' else 'node'))
     if not node.is_absolute() or not node.is_file() or not (node.parent.parent / 'node_modules/@oai/artifact-tool').is_dir():
-        raise RuntimeError('Excel export requires the local spreadsheet runtime. Set CAXA_REPORT_NODE to its absolute bin/node executable. No report written.')
+        raise RuntimeError('Excel operations require the local spreadsheet runtime. Set CAXA_REPORT_NODE to its absolute bin/node executable. No report written.')
     return node
 
 
+def _excel(data, operation, cwd):
+    try:
+        proc = subprocess.run([str(_node()), str(Path(__file__).with_name('report.mjs')), str(operation)],
+                              input=data, capture_output=True, cwd=cwd, timeout=120,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError('Excel operation timed out. Nothing published.') from exc
+    if proc.returncode:
+        error = proc.stderr.decode('utf-8', 'replace').strip().splitlines()
+        raise RuntimeError('Excel operation failed: ' + (error[-1][:300] if error else 'no workbook'))
+    return proc.stdout
+
+
 def _save_excel(output, report, check_source):
-    node = _node()
     data = json.dumps(report, ensure_ascii=False, allow_nan=False).encode('utf-8')
     if len(data) > 8 * 1024 * 1024:
         raise ValueError('Report exceeds 8 MiB of input. Select a smaller set.')
     with TemporaryDirectory(prefix='caxa-report-') as tmp:
         staged = Path(tmp) / 'report.xlsx'
-        try:
-            proc = subprocess.run([str(node), str(Path(__file__).with_name('report.mjs')), str(staged)],
-                                  input=data, capture_output=True, cwd=tmp, timeout=120,
-                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError('Excel export timed out. No report published.') from exc
-        if proc.returncode or not staged.is_file():
-            error = proc.stderr.decode('utf-8', 'replace').strip().splitlines()
-            raise RuntimeError('Excel export failed before publication: ' + (error[-1][:300] if error else 'no workbook'))
+        _excel(data, staged, tmp)
         saved = staged.read_bytes()
 
     def unchanged():

@@ -162,6 +162,41 @@ graph TD
 - **审核**：逐张核对 `drawings` 里的 `file`、`changes`（`old` / `new`）、`output_name`、`action` 和 `issues`。`batch_blocked` 不发放确认号，需先处理问题或明确缩小范围。`preview` 不产生交付文件。确认后用**相同参数**加返回的 `preview_id` 再调用；换图、换输出、改字段或文件内容变化都须重做预览。
 - **交付**：`fill_copy` 用 CRX 保存并重开；`byte_copy` 表示没有实际字段变化，原样复制，不转换 EXB 版本。逐份核对暂存文件和源图后，才在 Windows 一次性发布整个新目录。仅 `state="batch_verified"` 且 `published=true` 算成功。接收不确定回执时按 `request_id` 查询，不要重发。若有 `cleanup_pending` 或 `staging_cleanup_pending`，它们指向待核实的临时目录，不是交付结果。
 
+### 用 Excel 批量修改标题栏和图框
+
+可以直接告诉 Agent：“把待填写文件夹里的 EXB 导出成一张表，我填完后再检查哪些图改了。先给我看每个字段的新旧值和文件名，等我确认后只另存改过的图，不动原图。”
+
+**1. 导出。** 调用 `caxa_export_titleblocks_excel`。以下示例选择两项标题栏字段和一项图框字段。把占位符替换为实际绝对路径：
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/待填写",
+  "output_path": "<WORKSPACE_ROOT>/标题栏与图框.xlsx",
+  "title_fields": ["图纸编号", "单位名称"],
+  "frame_fields": ["登记"]
+}
+```
+
+- 省略两个字段列表时，自动取整批图共有的常用图号、名称、材料、单位名称和登记字段。指定时用模板的**原始字段名**，合计 1–16 列。同名重复、找不到或受保护的字段不接受指定；不同模板可分组导出。用 `files: ["子目录/图纸.exb"]` 限定文件，包含子目录时导出和导入都传 `recursive=true`。
+- 仅限单图页、已保存的 EXB，最多 128 张、总计 256 MiB。默认 `source="offline"`，无需启动图板；`partial_offline_reads` 列出离线解析不完整的文件。遇到新格式、缓存与原生文字不一致时，改用 `source="native_file"` 重新导出。两种模式都使用[本机工作簿组件](#导出明细表到-excel)，不需要启动 Microsoft Excel。
+
+**2. 编辑。** 只在「图纸填写」的黄色区域填单行文本，保留 `0001` 这样的前导零。可以整行排序，不要单独排序某一列。不要改「图纸文件」「图页」、列名或「导出底稿」，不要增删行。不要把已填字段清空，也不要填公式、数值或日期类型；如需日期，请按文本填入。保存为 `.xlsx`（不超过 8 MiB）。
+
+**3. 预览。** 调用 `caxa_import_titleblocks_excel`，指定原图目录、编辑后的表和一个在原图目录外、尚不存在的输出目录：
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/待填写",
+  "workbook_path": "<WORKSPACE_ROOT>/标题栏与图框.xlsx",
+  "output_folder": "<WORKSPACE_ROOT>/回写副本",
+  "naming": "number_name"
+}
+```
+
+- `no_changes` 表示没有差异，不调用图板、不建输出目录。有改动则需 CAXA 2027 和 CRX 0.7，按相对文件名匹配，并核对原图版本、图页及改动字段的原生旧值。底稿校验用于发现误改，不代替人工确认。
+- `preview` 只列发生变化的文件。先核对 `drawings[].changes`、`output_name` 和 `unchanged_count`。确认后用原参数加 `preview_id` 再调用。改过或重新保存了工作簿、源图或更换输出位置后请重新预览；源图或底稿已失效时重新导出。
+- **仅为改动的图纸生成新 EXB**。命名方式、冲突处理、重开核验和整批发布规则见[批量填写和按图号另存](#批量填写和按图号另存)。只接受 `batch_verified` 且 `published=true` 作为回写成功，不把明细表导出文件当作填写表。
+
 ## Windows x64 便携包
 
 已生成的 CRX 0.5 历史 ZIP 不含上述新工具；此处描述的报表与 CRX 0.7 能力属于源码开发版。
@@ -247,6 +282,8 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
+| `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source` |
+| `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 预览、逐图填写并按图号或原名发布整批 EXB 副本 | `folder_path`、`output_folder`、`files`、`title_fields`、`frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |

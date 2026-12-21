@@ -14,7 +14,7 @@ from caxa_mcp import batch, native
 from caxa_mcp.caxa_controller import CAXAController
 
 
-class BatchTests(TestCase):
+class BatchFixture(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -45,6 +45,8 @@ class BatchTests(TestCase):
                     f['value'] = value
         return sheet, data+b'-saved'
 
+
+class BatchTests(BatchFixture):
     def run_batch(self, **args):
         return batch.caxa_batch_update_titleblocks(**{**self.args, **args})
 

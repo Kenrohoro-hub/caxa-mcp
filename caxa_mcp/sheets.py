@@ -242,12 +242,16 @@ def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source 
             **{k: table[k] for k in ('hidden', 'entity_id') if k in table}}
 
 
+def _writable_field(name):
+    return (bool(name and name.strip()) and not any(ord(c) < 32 for c in name)
+            and not re.search(r'签|批|审|校对|校核|标准化|盖章|(?<![a-z])sign|approv|check|review', name, re.I))
+
+
 def _changes(sheet, title, frame):
     selected = []
     for section, patch in [('title', title or {}), ('frame', frame or {})]:
         for name, value in sorted(patch.items()):
-            if (not name.strip() or not value.strip() or any(ord(c) < 32 for c in name + value)
-                    or re.search(r'签|批|审|校对|校核|标准化|盖章|(?<![a-z])sign|approv|check|review', name, re.I)):
+            if not _writable_field(name) or not value.strip() or any(ord(c) < 32 for c in value):
                 raise ValueError(f'Empty, multiline or sign-off field not allowed: {name!r}')
             matches = [f for f in sheet[section] or [] if f['name'] == name]
             if len(matches) != 1 or matches[0]['value'] is None:
