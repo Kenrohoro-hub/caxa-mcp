@@ -12,6 +12,8 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
+#include <set>
 
 namespace {
 struct QueryError { std::string reason; };
@@ -244,6 +246,39 @@ void callouts(std::ostringstream& out, CRxDbBlockTableRecord& space) {
     }
     out << "],\"scanned_entities\":" << scanned << ",\"callouts_truncated\":" << (it->done() ? "false" : "true");
 }
+
+std::string sheet_snapshot(CRxDbDatabase* db, const wchar_t* filename) {
+    auto id = db->currentSpaceId();
+    CRxDbBlockTableRecord* block = nullptr;
+    check(crxdbOpenObject(block, id, CRxDb::kForRead), "open_sheet_space");
+    if (!block) throw QueryError{"current_space_unavailable"};
+    const std::unique_ptr<CRxDbBlockTableRecord, Close> space(block);
+    const auto name = query_space_name(*db, *space);
+    CRxDbPaperTable* raw = nullptr;
+    check(db->getPaperTable(raw, CRxDb::kForRead), "open_sheet_table");
+    if (!raw) throw QueryError{"paper_table_unavailable"};
+    const std::unique_ptr<CRxDbPaperTable, Close> papers(raw);
+    CRxDbPaperTableRecord* record = nullptr;
+    check(papers->getAt(name.c_str(), record, CRxDb::kForRead), "open_sheet_page");
+    if (!record) throw QueryError{"paper_record_unavailable"};
+    const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
+    // getPaperSize reports the last loaded database's dimensions, even for another active page.
+    double scale = 0;
+    page->getPaperScale(scale);
+    if (!std::isfinite(scale) || scale <= 0) throw QueryError{"invalid_sheet_scale"};
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(17) << "\"state\":\"sheet_read\",\"document_path\":" << quote(filename)
+        << ",\"space_name\":" << quote(name.c_str()) << ",\"paper_count\":" << papers->getPaperCount()
+        << ",\"paper_scale\":" << scale << ",\"title\":";
+    field_list(out, *page, true);
+    out << ",\"frame\":"; field_list(out, *page, false);
+    out << ",\"bom\":"; bom_table(out, *page);
+    out << ",\"callouts\":"; callouts(out, *space);
+    check_size(out);
+    if (!(db->currentSpaceId() == id)) throw QueryError{"active_sheet_changed"};
+    return out.str();
+}
 }
 
 std::string read_sheet(const std::wstring& path) {
@@ -258,39 +293,117 @@ std::string read_sheet(const std::wstring& path) {
         if (!matches()) throw QueryError{"different_or_unsaved_document"};
         auto db = document->database();
         if (!db) throw QueryError{"drawing_database_unavailable"};
-        auto id = db->currentSpaceId();
-        CRxDbBlockTableRecord* block = nullptr;
-        check(crxdbOpenObject(block, id, CRxDb::kForRead), "open_sheet_space");
-        if (!block) throw QueryError{"current_space_unavailable"};
-        const std::unique_ptr<CRxDbBlockTableRecord, Close> space(block);
-        const auto name = query_space_name(*db, *space);
-        CRxDbPaperTable* raw = nullptr;
-        check(db->getPaperTable(raw, CRxDb::kForRead), "open_sheet_table");
-        if (!raw) throw QueryError{"paper_table_unavailable"};
-        const std::unique_ptr<CRxDbPaperTable, Close> papers(raw);
-        CRxDbPaperTableRecord* record = nullptr;
-        check(papers->getAt(name.c_str(), record, CRxDb::kForRead), "open_sheet_page");
-        if (!record) throw QueryError{"paper_record_unavailable"};
-        const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
-        double width = 0, height = 0, scale = 0;
-        page->getPaperSize(width, height);
-        page->getPaperScale(scale);
-        if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(scale)) throw QueryError{"invalid_sheet_size"};
-        std::ostringstream out;
-        out.imbue(std::locale::classic());
-        out << std::setprecision(17) << "\"state\":\"sheet_read\",\"document_path\":" << quote(document->fileName())
-            << ",\"space_name\":" << quote(name.c_str()) << ",\"paper_size\":[" << width << ',' << height
-            << "],\"paper_scale\":" << scale << ",\"title\":";
-        field_list(out, *page, true);
-        out << ",\"frame\":"; field_list(out, *page, false);
-        out << ",\"bom\":"; bom_table(out, *page);
-        out << ",\"callouts\":"; callouts(out, *space);
-        check_size(out);
-        if (!matches() || !(db->currentSpaceId() == id)) throw QueryError{"active_sheet_changed"};
-        return out.str();
+        auto data = sheet_snapshot(db, document->fileName());
+        if (!matches()) throw QueryError{"active_sheet_changed"};
+        return data;
     } catch (const QueryError& error) {
         return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
     } catch (...) {
         return "\"state\":\"failed\",\"reason\":\"sheet_host_exception\"";
+    }
+}
+
+namespace {
+struct Change { bool title; std::wstring key, value; };
+
+void apply_fields(CRxDbPaperTableRecord& page, bool title, const std::vector<Change>& changes) {
+    bool needed = false;
+    for (const auto& c : changes) if (c.title == title) needed = true;
+    if (!needed) return;
+    CRxAttCollInfoObject* raw = nullptr;
+    if (title) page.getTitleInfo(&raw); else page.getFrameInfo(&raw);
+    if (!raw) throw QueryError{"missing_attributes"};
+    auto release = [&](CRxAttCollInfoObject* p) { page.ReleaseAttCollInfoObject(p); };
+    std::unique_ptr<CRxAttCollInfoObject, decltype(release)> fields(raw, release);
+    int count = fields->getAttributesCount();
+    if (count <= 0 || count > 512) throw QueryError{"invalid_field_count"};
+    for (const auto& c : changes) {
+        if (c.title != title) continue;
+        int at = -1;
+        for (int i = 0; i < count; ++i) {
+            CxCHAR* name = nullptr;
+            fields->getAttributeName(name, i);
+            if (name && c.key == name) {
+                if (at != -1) throw QueryError{"ambiguous_field"};
+                at = i;
+            }
+        }
+        if (at == -1) throw QueryError{"unknown_field"};
+        fields->setAttributeValue(c.value.c_str(), at);
+    }
+    check(title ? page.setTitleInfo(fields.get()) : page.setFrameInfo(fields.get()), "set_sheet_fields");
+}
+
+void fill_page(CRxDbDatabase& db, const std::wstring& payload) {
+    std::wistringstream input(payload);
+    std::wstring name, line;
+    if (!std::getline(input, name) || name.empty()) throw QueryError{"missing_paper"};
+    std::vector<Change> changes;
+    std::set<std::wstring> keys;
+    while (std::getline(input, line)) {
+        auto split = line.find(L'\t', 2);
+        if (line.size() < 5 || line[1] != L'\t' || (line[0] != L'T' && line[0] != L'F') ||
+            split == std::wstring::npos || split <= 2 || split+1 == line.size() ||
+            line.find(L'\t', split+1) != std::wstring::npos || changes.size() >= 16 ||
+            !keys.insert(line.substr(0,split)).second) throw QueryError{"invalid_field_change"};
+        changes.push_back({line[0] == L'T', line.substr(2,split-2), line.substr(split+1)});
+    }
+    if (changes.empty()) throw QueryError{"empty_change"};
+    CRxDbPaperTable* raw = nullptr;
+    check(db.getPaperTable(raw, CRxDb::kForRead), "open_fill_table");
+    if (!raw) throw QueryError{"paper_table_unavailable"};
+    const std::unique_ptr<CRxDbPaperTable, Close> papers(raw);
+    if (papers->getPaperCount() != 1) throw QueryError{"fill_requires_single_paper"};
+    CRxDbObjectId id;
+    check(papers->getAt(name.c_str(), id), "lookup_fill_paper");
+    if (id.isNull() || !(id == papers->CurrentPaperId())) throw QueryError{"drawing_space_mismatch"};
+    CRxDbPaperTableRecord* record = nullptr;
+    check(papers->getAt(name.c_str(), record, CRxDb::kForRead), "open_fill_paper");
+    if (!record) throw QueryError{"paper_record_unavailable"};
+    const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
+    apply_fields(*page, true, changes);
+    apply_fields(*page, false, changes);
+}
+}
+
+// The client stages bytes under the request UUID. CRX cannot choose a user output path,
+// mutate the active document, or overwrite the source. Only the client can publish a new file.
+std::string sheet_copy(const std::string& key, const std::wstring& changes) {
+    try {
+        auto manager = crxDocManager;
+        if (!manager || !manager->isApplicationContext()) throw QueryError{"application_context_unavailable"};
+        wchar_t temp[MAX_PATH+1] = {};
+        const auto n = GetTempPathW(MAX_PATH, temp);
+        if (!n || n >= MAX_PATH) throw QueryError{"temporary_path_unavailable"};
+        auto dir = std::wstring(temp) + L"caxa-sheet-" + std::wstring(key.begin(), key.end());
+        const auto path = dir + L"\\input.exb", output = dir + L"\\saved", dest = output + L"\\result.exb";
+        const auto flags = GetFileAttributesW(dir.c_str()), attrs = GetFileAttributesW(path.c_str());
+        if (flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_DIRECTORY) ||
+            (flags & FILE_ATTRIBUTE_REPARSE_POINT) || attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)))
+            throw QueryError{"staged_copy_unavailable"};
+        auto active = manager->mdiActiveDocument();
+        std::string data;
+        {
+            CRxDbDatabase db(false, true);
+            check(db.readDwgFile(path.c_str()), "read_staged_exb");
+            if (changes.empty()) data = sheet_snapshot(&db, path.c_str());
+            else {
+                fill_page(db, changes);
+                if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
+                check(db.saveAs(dest.c_str(), false, CRxDb::kEXB_CURRENT), "save_new_exb");
+            }
+        }
+        if (!changes.empty()) {
+            CRxDbDatabase reopened(false, true);
+            check(reopened.readDwgFile(dest.c_str()), "reopen_new_exb");
+            data = sheet_snapshot(&reopened, dest.c_str());
+        }
+        if (manager->mdiActiveDocument() != active) throw QueryError{"active_document_changed"};
+        return data;
+    } catch (const QueryError& error) {
+        return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
+    } catch (...) {
+        return "\"state\":\"failed\",\"reason\":\"copy_host_exception\"";
     }
 }

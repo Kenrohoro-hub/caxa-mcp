@@ -95,3 +95,103 @@ class SheetStdioTests(IsolatedAsyncioTestCase):
                         self.assertEqual(tail['rows']['items'][0][1:5], ['', '圆锥滚子轴承', '4', ''])
                         self.assertIsNone(tail['rows']['next_offset'])
                     self.assertEqual(before, Path(path).read_bytes())
+
+
+class SheetFillTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.source, self.output = root / '原图.exb', root / '填写 副本.exb'
+        self.source.write_bytes(b'original')
+        self.args = dict(file_path=str(self.source), output_path=str(self.output), space_name='Paper1',
+                         title_fields={'图号': 'NEW'}, frame_fields={'登记': '甲'})
+        self.sheet = dict(state='sheet_read', paper_count=1, space_name='Paper1', paper_scale=1,
+                          title=[{'index': 0, 'name': '图号', 'value': 'OLD'}],
+                          frame=[{'index': 0, 'name': '图号', 'value': 'OLD'},
+                                 {'index': 1, 'name': '登记', 'value': ''}],
+                          callouts=[['1']], callouts_truncated=False, scanned_entities=10,
+                          bom={'headers': ['数量'], 'rows': [['3']]})
+        self.saved = {**self.sheet, 'title': [{'index': 0, 'name': '图号', 'value': 'NEW'}],
+                      'frame': [self.sheet['frame'][0], {'index': 1, 'name': '登记', 'value': '甲'}]}
+        mock = patch.object(native, 'sheet_copy', return_value=(self.sheet, None))
+        self.copy = mock.start()
+        self.addCleanup(mock.stop)
+
+    def preview(self):
+        plan = sheets.caxa_update_titleblock(**self.args)
+        self.assertEqual(plan['state'], 'preview')
+        self.assertFalse(self.output.exists())
+        self.assertEqual([c['old'] for c in plan['changes']], ['OLD', ''])
+        return plan['preview_id']
+
+    def test_preview_changes_only_requested_fields_and_never_overwrites(self):
+        key = self.preview()
+        self.copy.side_effect = [(self.sheet, None), (self.saved, b'saved')]
+        result = sheets.caxa_update_titleblock(**self.args, preview_id=key)
+        self.assertTrue(result['published'])
+        self.assertEqual(self.output.read_bytes(), b'saved')
+        self.assertEqual(self.source.read_bytes(), b'original')
+        self.assertEqual(self.copy.call_args.args[1], 'Paper1\nT\t图号\tNEW\nF\t登记\t甲')
+        with self.assertRaises(FileExistsError):
+            sheets.caxa_update_titleblock(**self.args, preview_id=key)
+
+    def test_old_preview_rejects_changed_file_or_input(self):
+        key = self.preview()
+        for args in ({'title_fields': {'图号': 'other'}}, {'output_path': str(self.output.with_name('new.exb'))}):
+            with self.assertRaisesRegex(ValueError, 'Preview again'):
+                sheets.caxa_update_titleblock(**{**self.args, **args}, preview_id=key)
+        self.source.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'Preview again'):
+            sheets.caxa_update_titleblock(**self.args, preview_id=key)
+        self.assertTrue(all(len(c.args) == 1 for c in self.copy.call_args_list))
+        self.assertFalse(self.output.exists())
+
+    def test_wrong_paper_protected_missing_duplicate_and_empty_fields_fail_closed(self):
+        for name, value in [('批准', '甲'), ('图号', ''), ('图号', 'x\nF\t登记\ty'), ('不存在', 'abc')]:
+            with self.assertRaises(ValueError):
+                sheets.caxa_update_titleblock(**{**self.args, 'title_fields': {name: value}})
+        for patch_data in ({'paper_count': 2}, {'space_name': 'model'}, {'callouts_truncated': True},
+                           {'title': self.sheet['title'] * 2}):
+            self.copy.return_value = {**self.sheet, **patch_data}, None
+            with self.assertRaises(ValueError):
+                sheets.caxa_update_titleblock(**self.args)
+        self.assertFalse(self.output.exists())
+
+    def test_unrequested_frame_or_bom_changes_prevent_publication(self):
+        key = self.preview()
+        for changed in ({'frame': self.sheet['frame']}, {'bom': None}, {'paper_scale': 2}, {'callouts': []}):
+            self.copy.side_effect = [(self.sheet, None), ({**self.saved, **changed}, b'saved')]
+            with self.assertRaisesRegex(ValueError, 'after EXB reopen'):
+                sheets.caxa_update_titleblock(**self.args, preview_id=key)
+            self.assertFalse(self.output.exists())
+
+    def test_late_source_change_or_destination_collision_is_not_published(self):
+        key = self.preview()
+        for target in (self.output, self.source):
+            def changed(data, fields=None):
+                if not fields:
+                    return self.sheet, None
+                target.write_bytes(b'concurrent edit')
+                return self.saved, b'new'
+            self.copy.side_effect = changed
+            with self.assertRaises((ValueError, FileExistsError)):
+                sheets.caxa_update_titleblock(**self.args, preview_id=key)
+            self.assertEqual(target.read_bytes(), b'concurrent edit')
+            if target == self.output:
+                self.output.unlink()
+        self.assertFalse(self.output.exists())
+
+    def test_uncertain_crx_result_is_never_retried_or_published(self):
+        key = self.preview()
+        self.copy.reset_mock()
+        self.copy.side_effect = [(self.sheet, None), ({'state': 'outcome_unknown', 'request_id': 'abc'}, None)]
+        result = sheets.caxa_update_titleblock(**self.args, preview_id=key)
+        self.assertEqual((result['state'], result['published'], self.copy.call_count), ('outcome_unknown', False, 2))
+        self.assertFalse(self.output.exists())
+
+    def test_mixed_units_do_not_produce_one_total(self):
+        result = sheets._statistics(['数量', '单位'], [['2', '件'], ['3', '米']])
+        self.assertTrue(result['mixed_units'])
+        self.assertIsNone(result['quantity_total'])
+        self.assertIsNone(result['known_quantity_subtotal'])

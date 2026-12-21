@@ -28,6 +28,7 @@ mcp.add_tool(native.caxa_native_status)
 mcp.add_tool(native.caxa_native_query)
 mcp.add_tool(sheets.caxa_inspect_drawing_info)
 mcp.add_tool(sheets.caxa_read_bom)
+mcp.add_tool(sheets.caxa_update_titleblock)
 mcp.add_tool(native.verify_current_circles, name="caxa_native_verify_circles")
 
 # Keep writable drawing and CAXA preview files separate for this server session.

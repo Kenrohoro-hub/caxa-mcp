@@ -10,7 +10,7 @@ from typing import Literal
 
 from . import exb_workflow as exb, native
 
-Source = Literal['offline', 'native']
+Source = Literal['offline', 'native', 'native_file']
 
 
 def _primitives(item):
@@ -110,16 +110,29 @@ def _offline(file_path, space_name):
 def _snapshot(file_path, space_name, source):
     if source == 'offline':
         return _offline(file_path, space_name)
-    if source != 'native':
-        raise ValueError('source must be offline or native')
-    sheet = native.read_sheet(file_path, space_name)
+    if source == 'native_file':
+        path = exb._exb_path(file_path).resolve(strict=True)
+        if path.suffix.lower() != '.exb' or ':' in path.name:
+            raise ValueError('Use a regular EXB file.')
+        data = exb._read_bytes(path)
+        sheet, _ = native.sheet_copy(data)
+        if sheet['state'] == 'sheet_read':
+            if space_name is not None and sheet['space_name'] != space_name:
+                return {'state': 'not_verified', 'reason': 'drawing_space_mismatch'}
+            sheet.update(document_path=str(path), file_revision=exb._revision(data))
+    elif source == 'native':
+        sheet = native.read_sheet(file_path, space_name)
+    else:
+        raise ValueError('source must be offline, native or native_file')
     if sheet['state'] != 'sheet_read':
         return sheet
+    sheet.pop('paper_size', None)  # 0.6 could return another drawing's size.
+    sheet['paper_size_status'] = 'unverified_sdk_session_value'
     table = sheet.pop('bom')
     sheet['tables'] = [] if table is None else [table]
     for key in ('title', 'frame'):
         sheet[key] = [] if sheet[key] is None else [{'fields': sheet[key]}]
-    sheet.update(source='native', scope='active_paper_crx')
+    sheet.update(source=source, scope='active_paper_crx' if source == 'native' else 'saved_paper_crx')
     # Request IDs change between pages. Bind continuation to actual sheet contents instead.
     stable = {k: v for k, v in sheet.items() if k not in ('request_id', 'pid')}
     sheet['revision'] = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
@@ -144,7 +157,8 @@ def caxa_inspect_drawing_info(file_path: str, space_name: str | None = None, sou
 
     Offline uses stored *TITLE/*FRAME inserts and display caches, not live links. Native requires
     CRX 0.6 and this exact active EXB (no automatic open/fallback). Supply space_name for a specific
-    page. Missing callout text is unresolved, not a missing part. Page callouts with offset + revision.
+    page. native_file uses CRX 0.7 on saved bytes without switching documents. Missing callout text
+    is unresolved, not a missing part. Page callouts with offset + revision.
     """
     sheet = _snapshot(file_path, space_name, source)
     if sheet['state'] != 'sheet_read':
@@ -168,6 +182,9 @@ def _statistics(headers, rows):
     qty = column('数量', '用量', '件数', 'Qty', 'QTY')
     serial = column('序号', '编号')
     material = column('材料', '材质', '材料名称')
+    unit = column('单位', '计量单位', 'Unit')
+    units = {(r[unit] or '').strip() for r in rows if r is not None and unit is not None}
+    mixed_units = len(units) > 1
     total = Decimal(0)
     by_material, missing, numbers = Counter(), [], Counter()
     for n, row in enumerate(rows, 1):
@@ -182,9 +199,10 @@ def _statistics(headers, rows):
         if material is not None:
             by_material[(row[material] or '').strip()] += quantity
     return {'row_count': len(rows), 'quantity_column': qty, 'unresolved_quantity_rows': missing,
-            'quantity_total': str(total) if rows and not missing else None,
-            'known_quantity_subtotal': str(total) if len(rows) > len(missing) else None,
-            'known_quantity_by_material': {m: str(q) for m, q in by_material.items()},
+            'units': sorted(units), 'mixed_units': mixed_units,
+            'quantity_total': str(total) if rows and not missing and not mixed_units else None,
+            'known_quantity_subtotal': str(total) if len(rows) > len(missing) and not mixed_units else None,
+            'known_quantity_by_material': {} if mixed_units else {m: str(q) for m, q in by_material.items()},
             'duplicate_serials': [s for s, count in numbers.items() if s and count > 1]}
 
 
@@ -192,9 +210,9 @@ def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source 
                   table_index: int = 0, offset: int = 0, limit: int = 50, revision: str | None = None) -> dict:
     """Read one EXB BOM, preserving blank cells. Statistics cover the whole selected table, not just this page.
 
-    Offline reconstructs cached grid text only; native reads the active paper via CRX 0.6. Do not mix
-    these sources. No hidden/merged part expansion or purchasing authority. Follow next_offset with
-    the same revision. Null rows are ambiguous. Quantities stay null when any value is unresolved.
+    Offline reconstructs cached grid text only; native reads the active paper via CRX 0.6;
+    native_file reads saved bytes via CRX 0.7. Do not mix these sources. No hidden/merged part expansion
+    or purchasing authority. Follow next_offset with the same revision. Null rows are ambiguous. Quantities stay null when any value is unresolved.
     """
     sheet = _snapshot(file_path, space_name, source)
     if sheet['state'] != 'sheet_read':
@@ -214,3 +232,88 @@ def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source 
             'rows': _page(rows, offset, limit), 'statistics': _statistics(table['headers'], rows),
             'unresolved': [u for u in table.get('unresolved', []) if offset < u['row'] <= offset+limit],
             **{k: table[k] for k in ('hidden', 'entity_id') if k in table}}
+
+
+def _changes(sheet, title, frame):
+    selected = []
+    for section, patch in [('title', title or {}), ('frame', frame or {})]:
+        for name, value in sorted(patch.items()):
+            if (not name.strip() or not value.strip() or any(ord(c) < 32 for c in name + value)
+                    or re.search(r'签|批|审|校对|校核|标准化|盖章|(?<![a-z])sign|approv|check|review', name, re.I)):
+                raise ValueError(f'Empty, multiline or sign-off field not allowed: {name!r}')
+            matches = [f for f in sheet[section] or [] if f['name'] == name]
+            if len(matches) != 1 or matches[0]['value'] is None:
+                raise ValueError(f'Unknown or ambiguous {section} field: {name!r}. Use the exact template name.')
+            old = matches[0]['value']
+            if old != value:
+                selected.append({'section': section, 'name': name, 'old': old, 'new': value})
+    if len(selected) > 16:
+        raise ValueError('At most 16 field changes per output.')
+    return selected
+
+
+def _check_saved(before, after, changes):
+    for key in ('space_name', 'paper_count', 'paper_scale', 'bom', 'callouts', 'callouts_truncated', 'scanned_entities'):
+        if key not in before or key not in after or after[key] != before[key]:
+            raise ValueError(f'Unexpected {key} after EXB reopen. No output published.')
+    for section in ('title', 'frame'):
+        values = {c['name']: c['new'] for c in changes if c['section'] == section}
+        fields = before[section]
+        expected = None if fields is None else [{**f, 'value': values.get(f['name'], f['value'])} for f in fields]
+        if after[section] != expected:
+            raise ValueError(f'Unexpected {section} after EXB reopen. No output published.')
+
+
+def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
+                           title_fields: dict[str, str] | None = None, frame_fields: dict[str, str] | None = None,
+                           preview_id: str | None = None) -> dict:
+    """Preview exact EXB title/frame field changes. Repeat unchanged arguments with preview_id to create a new EXB.
+
+    Requires CAXA 2027 and CRX 0.7. Uses a copy of the last saved single-page file, not unsaved UI edits.
+    Read names with caxa_inspect_drawing_info(source='native_file'). No automatic field aliases, sign-off,
+    deletion or template replacement. A changed scale label does not change the drawing scale. The new file
+    uses the CAXA current EXB format. Checks reopened attributes, BOM and callouts, not full geometry/rendering.
+    """
+    source = exb._exb_path(file_path).resolve(strict=True)
+    output = exb._output_path(output_path)
+    if ':' in source.name or ':' in output.name:
+        raise ValueError('Use regular EXB file names only.')
+    if source.suffix.lower() != '.exb' or not space_name.strip() or any(ord(c) < 32 for c in space_name):
+        raise ValueError('An existing EXB and an exact single-line space_name are required.')
+    data = exb._read_bytes(source)
+    before, _ = native.sheet_copy(data)
+    if before['state'] != 'sheet_read':
+        return {**before, 'published': False}
+    if before.get('paper_count') != 1:
+        raise ValueError('Filling requires a single-page EXB. No output published.')
+    if before['space_name'] != space_name or before['callouts_truncated']:
+        raise ValueError('Wrong paper or incomplete part scan. No output published.')
+    changes = _changes(before, title_fields, frame_fields)
+    plan = {'source_path': str(source), 'source_revision': exb._revision(data), 'space_name': space_name,
+            'output_path': str(output), 'changes': changes, 'input_scope': 'saved_file_only_not_unsaved_edits',
+            'output_format': 'CAXA_CURRENT_EXB'}
+    if not changes:
+        return {'state': 'no_changes', 'published': False, **plan}
+    payload = '\n'.join([space_name] + ['\t'.join((c['section'][0].upper(), c['name'], c['new'])) for c in changes])
+    if len(payload.encode('utf-8')) > 4000:
+        raise ValueError('Too many field bytes for one CRX request (4000 UTF-8 bytes maximum).')
+    fingerprint = exb._revision(json.dumps([plan, title_fields, frame_fields], sort_keys=True).encode())
+    if preview_id is None:
+        return {'state': 'preview', 'published': False, 'preview_id': fingerprint, **plan}
+    if preview_id != fingerprint:
+        raise ValueError('EXB, output path or requested fields changed. Preview again. No output published.')
+    after, saved = native.sheet_copy(data, payload)
+    if after['state'] != 'sheet_read':
+        return {**after, 'published': False}
+    if not saved or saved == data:
+        raise ValueError('No changed EXB was saved. No output published.')
+    _check_saved(before, after, changes)
+
+    def unchanged():
+        if exb._read_bytes(source) != data or output.parent.resolve(strict=True) != output.parent:
+            raise ValueError('Original or output directory changed. No output published.')
+
+    exb._publish(saved, output, unchanged)
+    return {**plan, 'state': 'fields_verified', 'published': True, 'reopened_by_crx': True,
+            'output_revision': exb._revision(saved), 'request_id': after.get('request_id'),
+            'verification_scope': 'sheet_fields_scale_bom_and_callouts_not_paper_size_geometry_or_rendering'}

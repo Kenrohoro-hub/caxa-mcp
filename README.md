@@ -32,7 +32,7 @@
 ## 🌟 核心特性 (Key Features)
 
 - **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
-- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读当前页的独立圆并核对磁盘。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
+- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。改径仍在 CAXA 界面操作工作副本；不直接改写 EXB 二进制，也未开放 CRX 出图、改图或保存。
+> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。改径仍在 CAXA 界面操作工作副本；标题栏和图框已有字段则可用 CRX 0.7 在独立数据库内修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
 
 ```mermaid
 graph TD
@@ -71,7 +71,7 @@ graph TD
         Server --> Controller[CAXA 窗口操作]
     end
 
-    CRX -->|SDK 打开 EXB、查询当前页| CAXA[CAXA 电子图板]
+    CRX -->|SDK 打开 EXB、查询当前页、在独立数据库填写副本| CAXA[CAXA 电子图板]
     Controller -->|DXF 或 DWG 预览、截图| CAXA
     DXF -.->|按需打开副本| CAXA
     CAXA -->|编辑并原生保存| EXB
@@ -82,10 +82,33 @@ graph TD
 ## EXB 标题栏、图框与明细表（开发版）
 
 - `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。
-- `caxa_read_bom(file_path, space_name, source, table_index, offset, limit, revision)`：按表返回表头、保留空格位的数据行及整表数量统计。第一页可省略页码参数；以相同参数、`revision` 和 `next_offset` 继续。表号与偏移从 0 开始，诊断中的行号从 1 开始。`quantity_total` 只有全部数量可解析时才返回；材料空键代表未填写。不得跨表、跨单位或跨来源直接相加。
+- `caxa_read_bom(file_path, space_name, source, table_index, offset, limit, revision)`：按表返回表头、保留空格位的数据行及整表数量统计。第一页可省略页码参数；以相同参数、`revision` 和 `next_offset` 继续。表号与偏移从 0 开始，诊断中的行号从 1 开始。`quantity_total` 只有全部数量可解析、且未发现混合单位时才返回；材料空键代表未填写。不得跨表、跨单位或跨来源直接相加。
 - 离线数据是已存的显示缓存；`reader_complete`、`diagnostics` 和 `unresolved` 提示局限。CRX 按当前图页的原生数据表读数，可能包含显示层没有的列及内部序号格式。两者均不展开合并行、隐藏项和多级装配；不是已审核的采购清单。
 
+### 在不切换活动图的情况下填写副本
+
+运行 CAXA 2027 x64 并[加载 CRX 0.7](native/README.md)，源码环境需要 `.[exb]`。读取模式 `source="native_file"` 在独立数据库中打开磁盘副本，适用于新 EXB、离线库无法识别图页的文件。**只用文件最后一次保存的内容**，不是窗口中尚未保存的改动。若要处理窗口版本，请先确认已保存。程序不会替你保存当前文档。
+
+例如告诉 Agent：**“读这张已保存的 EXB，把标题栏材料名称改成 Q235，图框不变。先列出新旧值，再另存到一个新文件，重开检查。”**
+
+1. `caxa_inspect_drawing_info(file_path=..., source="native_file")` 获取实际 `space_name` 和 `title` / `frame` 字段。图框与标题栏的同名字段分别指定，不按位置猜测。图幅宽高在跨文件时不可靠，暂不返回或核验。
+2. `caxa_update_titleblock` 首次传入下列参数得到 `preview` 和 `preview_id`。只预览，不交付文件。再次传**相同参数**并加上该 `preview_id`，才会生成新文件。使用目标机器的真实绝对路径代替占位符。
+
+```json
+{
+  "file_path": "<PROJECT_ROOT>/样图.exb",
+  "output_path": "<PROJECT_ROOT>/填写副本.exb",
+  "space_name": "Paper1",
+  "title_fields": {"材料名称": "Q235"}
+}
+```
+
+3. 如需填写图框已有属性，另传 `frame_fields`，例如 `{"登记":"A01"}`。仅支持单图页、精确字段名、非空单行文字、最多 16 处变更，常见签批字段不代填。仅更新文字，不替换模板、不改变实际比例。源图变化、同名字段歧义、已有输出、回执不确定或重读不符时不发布。
+4. 只有 `state="fields_verified"` 且 `published=true` 才表示成功。结果使用宿主当前 EXB 格式，旧版兼容性未验证。已检查保存后重读的标题栏、图框、图页、比例、明细表、序号快照及扫描数量，不等于全图几何、标注或视觉排版通过。原生表和离线显示层的空值与序号可能不同。
+
 ## Windows x64 便携包
+
+已生成的 CRX 0.5 历史 ZIP 不含上述三项新工具；此处描述的 0.7 能力属于源码开发版。
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
 
@@ -165,6 +188,9 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_inspect_dxf` | 只读查询模型空间的平面圆和文字、尺寸；返回匹配总数和本页数量 | `file_path`、`window`、`diameter`、`layer`、`text_contains`、`offset`、`limit` |
 | `caxa_preview_hole_resize` | 定位一个四孔均布组，列出候选和可能仍在引用旧孔径的标注；不写文件 | `file_path`、`window`、`old_diameter`、`new_diameter`；可选 `pattern_center`、`pcd`、`layer` |
 | `caxa_apply_hole_resize` | 按预览另存新的 DXF，读回核对孔径、孔心和其他圆 | `preview_id`、`output_path` |
+| `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
+| `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
+| `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |
 | `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
 | `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |
 | `caxa_save_exb_working_copy` | 确认活动图为工作副本后请求窗口保存；不代表保存成功 | `edit_id` |
@@ -181,7 +207,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 本地开发版连接
 
-用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 24 项工具；不必为 CRX 另配一个 MCP 服务。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 25 项工具；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`

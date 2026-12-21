@@ -52,12 +52,14 @@ class PipeFailure(Exception):
         super().__init__(state)
 
 
-def _exchange(pid, op, key, timeout=1.0, *, path: Path | None = None):
+def _exchange(pid, op, key, timeout=1.0, *, path: Path | None = None, fields: str | None = None):
     data = json.dumps([op, key], separators=(',', ':')).encode('ascii')
     if path is not None:
         data += b'\n' + str(path).encode('utf-8')
+    if fields is not None:
+        data += b'\n' + fields.encode('utf-8')
     if len(data) > 4096:
-        raise PipeFailure('exb_path_too_long')
+        raise PipeFailure('field_payload_too_long' if fields is not None else 'exb_path_too_long')
     name = rf'\\.\pipe\caxa-mcp-crx-v2-{pid}'
     deadline = time.monotonic() + timeout
     while True:
@@ -108,12 +110,15 @@ def caxa_native_status(request_id: str | None = None) -> dict:
     return {**host, **receipt, 'plugin_connected': True}
 
 
-def _submit(host: dict, key: str, op: str, path: Path | None = None) -> dict:
+def _submit(host: dict, key: str, op: str, path: Path | None = None, *, fields: str | None = None) -> dict:
     if host['state'] != 'host_found':
         return {**host, 'request_id': key, 'execution': 'not_started'}
     pid = host['pid']
     try:
-        receipt = _exchange(pid, op, key, path=path) if path is not None else _exchange(pid, op, key)
+        if fields is not None:
+            receipt = _exchange(pid, op, key, fields=fields)
+        else:
+            receipt = _exchange(pid, op, key, path=path) if path is not None else _exchange(pid, op, key)
     except PipeFailure as e:
         return {'state': 'outcome_unknown' if e.attempted else 'not_started', 'reason': e.state, 'request_id': key, 'pid': pid}
     deadline = time.monotonic() + 12
@@ -187,6 +192,49 @@ def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
     if reason:
         return {'state': 'not_verified', 'reason': reason, 'request_id': receipt.get('request_id')}
     return receipt
+
+
+def sheet_copy(data: bytes, fields: str | None = None) -> tuple[dict, bytes | None]:
+    """Use a detached database. No user file path crosses this operation's pipe boundary."""
+    status = caxa_native_status()
+    if status['state'] != 'ready':
+        return {**status, 'execution': 'not_started'}, None
+    op = 'inspect_copy' if fields is None else 'fill_copy'
+    if op not in status.get('capabilities', []):
+        return {'state': 'not_started', 'reason': 'plugin_update_required'}, None
+    key = uuid4().hex
+    folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
+    staged = folder / 'input.exb'
+    result = folder / 'saved' / 'result.exb'
+    folder.mkdir()
+    reply = None
+    try:
+        with staged.open('xb') as stream:
+            stream.write(data)
+        reply = _submit({**status, 'state': 'host_found'}, key, op, fields=fields)
+        if reply['state'] != 'sheet_read':
+            return reply, None
+        expected = staged if fields is None else result
+        if (not _same_path(reply.pop('document_path', None), expected) or expected.stat().st_nlink != 1
+                or staged.resolve(strict=True) != staged or staged.stat().st_nlink != 1
+                or exb_workflow._read_bytes(staged) != data):
+            raise ValueError('Unexpected or changed CRX working copy. No output published.')
+        return reply, exb_workflow._read_bytes(result) if fields is not None else None
+    finally:
+        # Never recursively delete a folder supplied or redirected by another process.
+        try:
+            if folder.resolve() != folder or result.parent.resolve() != result.parent:
+                raise OSError('Redirected CRX scratch directory')
+            if result.parent.is_dir():
+                result.unlink(missing_ok=True)
+                result.parent.rmdir()
+            staged.unlink(missing_ok=True)
+            folder.rmdir()
+        except OSError:
+            # A running host can still hold the staging file. Preserve its original receipt.
+            if reply is None or reply.get('state') == 'sheet_read':
+                raise
+            reply['cleanup_pending'] = str(folder)
 
 
 def open_exb(file_path: str) -> dict:

@@ -14,6 +14,7 @@
 
 std::string query_current_circles();
 std::string read_sheet(const std::wstring& path);
+std::string sheet_copy(const std::string& key, const std::wstring& changes);
 std::string open_exb(const std::wstring& path);
 namespace {
 const wchar_t* kClass = L"CaxaMcpProbe.Dispatch.2";
@@ -25,8 +26,8 @@ HANDLE pipe = INVALID_HANDLE_VALUE, stopping = nullptr;
 HANDLE worker = nullptr;
 Concurrency::critical_section guard;
 std::string activeId, receipt;
-std::wstring activePath;
-bool readingSheet = false;
+std::wstring activePayload;
+std::string activeOp;
 struct Phase { enum Value { none, queued, running, final }; };
 Phase::Value phase = Phase::none;
 UINT_PTR generation = 0;
@@ -37,23 +38,27 @@ std::string wrap(const std::string& key, const std::string& body) {
     char pid[11]; _ultoa_s(GetCurrentProcessId(), pid, _countof(pid), 10);
     return "{\"protocol\":2,\"pid\":" + std::string(pid) + ",\"request_id\":\"" + key + "\"," + body + "}";
 }
-std::wstring open_path(const std::string& utf8) {
+std::wstring decode_utf8(const std::string& utf8) {
     if (utf8.empty()) return {};
     const int size = static_cast<int>(utf8.size());
     const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), size, nullptr, 0);
     if (!chars) return {};
     std::wstring path(chars, L'\0');
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), size, &path[0], chars)) return {};
+    if (path.find(L'\0') != std::wstring::npos) return {};
+    return path;
+}
+bool valid_path(const std::wstring& path) {
     const bool drive = path.size() > 3 && ((path[0] >= L'A' && path[0] <= L'Z') ||
         (path[0] >= L'a' && path[0] <= L'z')) && path[1] == L':' && path[2] == L'\\';
     const bool unc = path.compare(0, 2, L"\\\\") == 0 && path.compare(0, 4, L"\\\\.\\") != 0;
     if ((!drive && !unc) || path.size() < 5 || path.find_first_of(L"/:*?\"<>|", 2) != std::wstring::npos ||
         _wcsicmp(path.c_str() + path.size() - 4, L".exb") != 0) return {};
     for (auto ch : path) if (ch < 0x20) return {};
-    return path;
+    return true;
 }
 std::string dispatch(const std::string& msg) {
-    // Open and sheet requests require an absolute UTF-8 EXB path.
+    // Detached operation paths are never supplied by callers: only a UUID and typed field data.
     const auto newline = msg.find('\n');
     const auto header = msg.substr(0, newline);
     const auto split = header.find("\",\"");
@@ -64,31 +69,37 @@ std::string dispatch(const std::string& msg) {
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos)))
         return wrap(zero, field("bad_request"));
     const bool needsPath = op == "open" || op == "sheet";
-    if (needsPath != (newline != std::string::npos)) return wrap(key, field("bad_request"));
-    auto path = needsPath ? open_path(msg.substr(newline + 1)) : std::wstring();
-    if (needsPath && path.empty()) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
+    const bool copy = op == "inspect_copy" || op == "fill_copy";
+    if ((needsPath || op == "fill_copy") != (newline != std::string::npos)) return wrap(key, field("bad_request"));
+    auto path = newline != std::string::npos ? decode_utf8(msg.substr(newline + 1)) : std::wstring();
+    if (op == "fill_copy" && (path.empty() || path.find(L'\r') != std::wstring::npos)) return wrap(key, field("bad_request"));
+    if (needsPath && !valid_path(path)) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\"],\"plugin_version\":\"0.6\"");
-    if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath)) return wrap(key,field("bad_request"));
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\"],\"plugin_version\":\"0.7\"");
+    if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath && !copy)) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
         return wrap(key,phase == Phase::final ? receipt : field(phase == Phase::queued ? "queued" : "running"));
     }
-    if (op != "query" && !needsPath) return wrap(key, field("unknown_request"));
+    if (op != "query" && !needsPath && !copy) return wrap(key, field("unknown_request"));
     if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_operation_busy\"");
-    activeId = key; readingSheet = op == "sheet"; activePath = std::move(path); receipt.clear(); phase = Phase::queued;
+    activeId = key; activeOp = op; activePayload = std::move(path); receipt.clear(); phase = Phase::queued;
     if (!PostMessageW(window,kRun,++generation,0)) {phase = Phase::final; receipt = field("not_started"); return wrap(key,receipt);}
     return wrap(key,field("queued"));
 }
 void execute_job(void* cookie) {
     const auto stamp = reinterpret_cast<UINT_PTR>(cookie);
-    std::wstring path; bool sheet = false;
+    std::wstring path; std::string op, key;
     {Concurrency::critical_section::scoped_lock lock(guard);
         if (stamp != generation || phase != Phase::queued) {--pendingCallbacks; return;}
         phase=Phase::running;
-        path = std::move(activePath); sheet = readingSheet;
+        path = std::move(activePayload); op = activeOp; key = activeId;
     }
-    auto result = sheet ? read_sheet(path) : (path.empty() ? query_current_circles() : open_exb(path));
+    std::string result;
+    if (op == "query") result = query_current_circles();
+    else if (op == "open") result = open_exb(path);
+    else if (op == "sheet") result = read_sheet(path);
+    else result = sheet_copy(key, path);
     {Concurrency::critical_section::scoped_lock lock(guard); receipt=std::move(result); phase=Phase::final; --pendingCallbacks;}
 }
 LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM stamp, LPARAM arg) {
