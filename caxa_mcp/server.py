@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import dxf_workflow, exb_workflow, native, sheets
+from caxa_mcp import dxf_workflow, exb_workflow, native, sheets, reports
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
@@ -29,6 +29,7 @@ mcp.add_tool(native.caxa_native_query)
 mcp.add_tool(sheets.caxa_inspect_drawing_info)
 mcp.add_tool(sheets.caxa_read_bom)
 mcp.add_tool(sheets.caxa_update_titleblock)
+mcp.add_tool(reports.caxa_export_bom_excel)
 mcp.add_tool(native.verify_current_circles, name="caxa_native_verify_circles")
 
 # Keep writable drawing and CAXA preview files separate for this server session.

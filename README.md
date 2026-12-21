@@ -85,6 +85,16 @@ graph TD
 - `caxa_read_bom(file_path, space_name, source, table_index, offset, limit, revision)`：按表返回表头、保留空格位的数据行及整表数量统计。第一页可省略页码参数；以相同参数、`revision` 和 `next_offset` 继续。表号与偏移从 0 开始，诊断中的行号从 1 开始。`quantity_total` 只有全部数量可解析、且未发现混合单位时才返回；材料空键代表未填写。不得跨表、跨单位或跨来源直接相加。
 - 离线数据是已存的显示缓存；`reader_complete`、`diagnostics` 和 `unresolved` 提示局限。CRX 按当前图页的原生数据表读数，可能包含显示层没有的列及内部序号格式。两者均不展开合并行、隐藏项和多级装配；不是已审核的采购清单。
 
+### 导出明细表到 Excel
+
+例如：“把这张 EXB 的第一张明细表导出为新的 Excel，列出材料用量、明确标为外购的项目和待核对项。”
+
+`caxa_export_bom_excel(file_path, output_path, space_name=None, source="offline", table_index=0, revision=None)` 读取整张表，不受 `caxa_read_bom` 分页限制。传入同来源的 `revision` 可以锁定刚读过的版本。只接受已保存的 `offline` 或 `native_file`，不切换当前图。目标须是已有目录中的新 `.xlsx`。只有保存后逐格读回、源图未变并返回 `published=true` 才算交付。
+
+- “原始明细”保留原列及文本、空格位、原行号；“计入数量”为可安全转换的数值，分组号对应“分类汇总”。图号、料号和序号按文本保存。分类依据为导出时的快照，图纸有变化请重新导出。
+- 材料与采购各按单位分组，不能把两类小计相加。外购、自制、配套等只依据来源或备注中明确的标签，未标明不推断，冲突列为待核对。缺少数量、单位列有歧义、超出 Excel 精度、跨单位时不出误导性的合计。离线仅反映已存显示缓存，不展开多级用量。
+- Excel 功能使用本机已有的工作簿组件，不需要打开 Excel。默认查找用户目录下 `.cache/codex-runtimes/codex-primary-runtime/dependencies/node`。也可将服务进程的 `CAXA_REPORT_NODE` 指向可信的该运行环境 `bin/node.exe` 绝对路径，旁边的 `node_modules` 必须有 `@oai/artifact-tool`。缺失时明确报错，不联网安装，不影响其他工具。每份最多 4096 行、128 列、32768 个原始单元格，报告输入不超过 8 MiB。
+
 ### 在不切换活动图的情况下填写副本
 
 运行 CAXA 2027 x64 并[加载 CRX 0.7](native/README.md)，源码环境需要 `.[exb]`。读取模式 `source="native_file"` 在独立数据库中打开磁盘副本，适用于新 EXB、离线库无法识别图页的文件。**只用文件最后一次保存的内容**，不是窗口中尚未保存的改动。若要处理窗口版本，请先确认已保存。程序不会替你保存当前文档。
@@ -108,7 +118,7 @@ graph TD
 
 ## Windows x64 便携包
 
-已生成的 CRX 0.5 历史 ZIP 不含上述三项新工具；此处描述的 0.7 能力属于源码开发版。
+已生成的 CRX 0.5 历史 ZIP 不含上述新工具；此处描述的报表与 CRX 0.7 能力属于源码开发版。
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
 
@@ -190,6 +200,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_apply_hole_resize` | 按预览另存新的 DXF，读回核对孔径、孔心和其他圆 | `preview_id`、`output_path` |
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
+| `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |
 | `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
 | `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |
@@ -207,7 +218,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 本地开发版连接
 
-用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 25 项工具；不必为 CRX 另配一个 MCP 服务。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 26 项工具；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`

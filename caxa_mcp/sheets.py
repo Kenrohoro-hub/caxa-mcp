@@ -174,17 +174,25 @@ def caxa_inspect_drawing_info(file_path: str, space_name: str | None = None, sou
     return sheet
 
 
-def _statistics(headers, rows):
-    def column(*names):
-        indices = [i for i, h in enumerate(headers) if h and h.strip() in names]
-        return indices[0] if len(indices) == 1 else None
+def _columns(headers):
+    aliases = {
+        'quantity': ('数量', '用量', '件数', 'qty'), 'serial': ('序号', '编号'),
+        'material': ('材料', '材质', '材料名称'), 'unit': ('单位', '计量单位', 'unit'),
+        'code': ('代号', '图号', '图纸编号', '零件图号'), 'name': ('名称', '零件名称', '图纸名称'),
+        'origin': ('来源', '采购类型', '采购分类', '自制/外购'), 'remark': ('备注',),
+    }
+    keys = [(h or '').strip().casefold() for h in headers]
+    matches = {key: [i for i, h in enumerate(keys) if h in names] for key, names in aliases.items()}
+    return ({k: v[0] for k, v in matches.items() if len(v) == 1},
+            [k for k, v in matches.items() if len(v) > 1])
 
-    qty = column('数量', '用量', '件数', 'Qty', 'QTY')
-    serial = column('序号', '编号')
-    material = column('材料', '材质', '材料名称')
-    unit = column('单位', '计量单位', 'Unit')
+
+def _statistics(headers, rows):
+    columns, ambiguous = _columns(headers)
+    qty, serial, material, unit = (columns.get(k) for k in ('quantity', 'serial', 'material', 'unit'))
     units = {(r[unit] or '').strip() for r in rows if r is not None and unit is not None}
     mixed_units = len(units) > 1
+    comparable = not mixed_units and 'unit' not in ambiguous
     total = Decimal(0)
     by_material, missing, numbers = Counter(), [], Counter()
     for n, row in enumerate(rows, 1):
@@ -199,10 +207,10 @@ def _statistics(headers, rows):
         if material is not None:
             by_material[(row[material] or '').strip()] += quantity
     return {'row_count': len(rows), 'quantity_column': qty, 'unresolved_quantity_rows': missing,
-            'units': sorted(units), 'mixed_units': mixed_units,
-            'quantity_total': str(total) if rows and not missing and not mixed_units else None,
-            'known_quantity_subtotal': str(total) if len(rows) > len(missing) and not mixed_units else None,
-            'known_quantity_by_material': {} if mixed_units else {m: str(q) for m, q in by_material.items()},
+            'units': sorted(units), 'mixed_units': mixed_units, 'ambiguous_columns': ambiguous,
+            'quantity_total': str(total) if rows and not missing and comparable else None,
+            'known_quantity_subtotal': str(total) if len(rows) > len(missing) and comparable else None,
+            'known_quantity_by_material': {} if not comparable else {m: str(q) for m, q in by_material.items()},
             'duplicate_serials': [s for s, count in numbers.items() if s and count > 1]}
 
 

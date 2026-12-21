@@ -328,7 +328,7 @@ def checked_working_copy(plan: HoleEdit) -> Path:
 
 
 def _publish(data: bytes, output: Path, before_publish) -> None:
-    fd, name = tempfile.mkstemp(prefix=".caxa-verified-", suffix=".exb", dir=output.parent)
+    fd, name = tempfile.mkstemp(prefix=".caxa-verified-", suffix=output.suffix, dir=output.parent)
     staged = Path(name)
     try:
         with os.fdopen(fd, "wb") as stream:

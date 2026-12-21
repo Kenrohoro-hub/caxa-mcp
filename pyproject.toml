@@ -60,3 +60,6 @@ caxa-mcp = "caxa_mcp.server:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["caxa_mcp*"]
+
+[tool.setuptools.package-data]
+caxa_mcp = ["*.mjs"]
