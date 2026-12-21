@@ -79,6 +79,21 @@ graph TD
 
 ---
 
+## Windows x64 便携包
+
+在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
+
+已从含中文和空格的独立解压目录验收 MCP 启动、离线 DXF 出图和改孔，以及 CAXA 2027 中打开 EXB 并核对 41 个独立圆。该验收不包含其他电脑的安装或 EXB 原生写入。
+
+要重新打包，在已准备 `.venv`（含 `.[exb]` 所需依赖）且装有 `uv`、PowerShell 7 的构建机上，先用[原生构建说明](native/README.md#构建)编出当前提交的 `CaxaNativeControl.crx`，再执行：
+
+```powershell
+New-Item -ItemType Directory -Path dist -Force
+./packaging/build-portable.ps1 -OutputPath dist/CAXA-MCP-Portable-Windows-x64.zip
+```
+
+构建脚本将官方嵌入式 Python、当前环境对应的 PyPI wheel、已提交的服务源码和 CRX 组装到新 ZIP；不会安装到构建机或改 Agent 配置。目标机不需要打包工具。
+
 ## 安装一次 供多个 Agent 使用
 
 在 Windows 上运行，需要 Python 3.10+ 和项目依赖，客户端须支持本地 MCP stdio。离线工具不需要安装或启动 CAXA；打开图纸和截图需要 CAXA 及可操作的桌面窗口。下列固定版本安装命令不含本地开发版新增的 DXF 和 EXB 工具。
