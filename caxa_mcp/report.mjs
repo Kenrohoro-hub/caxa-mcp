@@ -106,18 +106,25 @@ function bom(report) {
   if (groups.length>18) sheet.freezePanes.freezeRows(8);
   checks.push({name,row:1,col:1,data:[[title]]}, {name,row:7,col:1,data:[labels,...data]}, {name,row:5,col:2,data:[[total??'不合计']]});
 }
+const weightFormula = n => `=IF(OR(H${n}="",I${n}=""),"",IFERROR(H${n}*I${n},"待核对"))`;
 async function main() {
-  if (process.argv[2]==='--read-title') {
+  const bomEdit=process.argv[2]==='--read-bom';
+  if (bomEdit || process.argv[2]==='--read-title') {
     const input=await SpreadsheetFile.importXlsx(readFileSync(0));
     const tabs=input.worksheets.items;
-    if (tabs.length!==2) throw Error('Expected exactly two title workbook sheets.');
+    if (tabs.length!==2) throw Error('Expected exactly two workbook sheets.');
     const result=tabs.map(sheet=>{
       const grid=sheet.getUsedRange(true);
-      if (!grid || grid.rowIndex!==0 || grid.columnIndex!==0 || grid.rowCount>129 || grid.columnCount>19) {
-        throw Error(`Invalid title grid in ${sheet.name}`);
+      if (!grid || grid.rowIndex!==0 || grid.columnIndex!==0 || grid.rowCount>(bomEdit ? 4097 : 129) || grid.columnCount>19) {
+        throw Error(`Invalid workbook grid in ${sheet.name}`);
       }
       const values=grid.values, formulas=grid.formulas;
       for (const [i,row] of values.entries()) for (const [j,v] of row.entries()) {
+        if (bomEdit && sheet.name==='明细填写' && i>0 && j===15) {
+          if (formulas[i][j]!==weightFormula(i+1)) throw Error(`Keep the weight formula in P${i+1}.`);
+          row[j]=''; // Display only. The native write uses exact decimals from the two literal inputs.
+          continue;
+        }
         if (formulas[i][j] || (v!=null && typeof v!=='string')) {
           throw Error(`Use literal text in ${sheet.name}!${column(j+1)}${i+1}. No formulas, numbers or dates.`);
         }
@@ -131,6 +138,22 @@ async function main() {
   if (report.tabs) {
     for (const [index, tab] of report.tabs.entries()) {
       const sheet=records(tab.name, tab.headers, tab.rows, index+1);
+      if (report.bomWorkbook) {
+        const body=sheet.getRangeByIndexes(1,0,tab.rows.length,tab.headers.length);
+        body.setNumberFormat('@');
+        if (index===0) {
+          const totals=body.getColumn(15);
+          totals.setNumberFormat(quantities);
+          totals.formulas=tab.rows.map((_,i)=>[weightFormula(i+2)]);
+          totals.format.fill='#DAF1ED';
+          for (const [i,cols] of tab.editable.entries()) for (const j of cols) {
+            const cell=sheet.getCell(i+1,j);
+            cell.format.fill='#FFF2CC';
+            cell.format.font={size:10,color:'#194B91'};
+          }
+          for (const j of [5,6,9,11,12,13]) body.getColumn(j).format.columnWidth=Math.max(21,body.getColumn(j).format.columnWidth);
+        }
+      }
       if (report.titleWorkbook) {
         const body=sheet.getRangeByIndexes(1,0,tab.rows.length,tab.headers.length);
         body.setNumberFormat('@');
@@ -166,6 +189,10 @@ async function main() {
     const range=saved.worksheets.getItem(name).getRangeByIndexes(row,col,data.length,data[0].length);
     const values=range.values, formulas=range.formulas;
     for (const [i,line] of data.entries()) for (const [j,v] of line.entries()) {
+      if (report.bomWorkbook && name==='明细填写' && i>0 && j===15) {
+        if (formulas[i][j]!==weightFormula(i+1)) throw Error(`Missing weight formula in P${i+1}`);
+        continue;
+      }
       const value=values[i][j]??'';
       if ((typeof v==='string' && formulas[i][j]) || (v??'')!==value) {
         throw Error(`Unexpected saved value in ${name} ${column(col+j+1)}${row+i+1}`);

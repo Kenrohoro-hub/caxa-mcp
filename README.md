@@ -111,6 +111,16 @@ graph TD
 
 **核验范围：** 原生重开后逐格比较整表，并核对标题栏、图框、页名、页数、比例、序号对象快照和扫描图元数；这不等于完整几何、序号链接或排版核验。
 
+### 用一张 Excel 联动明细表和零件图
+
+使用已保存的单页 EXB、CAXA 2027 + CRX 0.8 或更高版本，以及下文的工作簿组件。统计报表和可回写填写表是两种不同的文件。
+
+1. 调用 `caxa_export_bom_edit_excel(folder_path, output_path, files=None, recursive=False)`。目录和文件用绝对路径，`files` 可选，列出相对目录的装配图和配套零件图。默认纳入本层全部 EXB。最多 128 份、256 MiB、4096 行。选择范围决定可核对和可联动的图纸。
+2. **只修改「明细填写」的黄色格，按文本填写**，可按整行排序。名称、材料、数量、单重、备注依原表列可用。不能清空或改序号、代号、关联文件、导出时的对比结果、公式和「导出底稿」。保存为 `.xlsx`。工作簿的「试算总重」只供查看，MCP 按原图单位用十进制独立计算，不使用公式缓存。支持单件/总计、单重/总重、单件重量/总重量、单件质量/总质量等明确成对列；数量或单重变更时才重算该行，缺失重量不当作零，不推断精度、不自动换算单位。遇到关联表达式、未识别的非空总计或需要舍入时停止。
+3. 调用 `caxa_import_bom_excel(folder_path, workbook_path, output_folder, files=None, recursive=False, sync_titles=False)`。原图目录、范围和递归设置与导出一致，输出目录必须是原图目录之外、尚不存在的新目录。`source_issues` 是**修改前**的图号、名称、材料及重量等核对结果。检查 `drawings[].changes` 中的新旧值、自动算出的总重和零件图实际目标。`no_changes` 不创建输出。
+4. 如需联动，**预览时就设置 `sync_titles=true`**。只把本次修改的名称和材料传给原图号唯一匹配的零件图标题栏；不按文件名猜图，不修改图号、签批或零件图重量。外购、标准件、配套不联动。改动行缺少匹配、目标字段有歧义、相同零件有不同建议值时停止。其他未调整的历史差异只报告。
+5. 经确认，按原参数加上 `preview_id` 再调用。原图、表格、选择范围或输出改变须重新预览。每次按完整行分组提交，每个 CRX 请求最多 16 格、4000 字节，跨请求逐次重开检查。整批通过后才发布发生变化的 EXB 和 `changes.json` 修改报告，同名输出拒绝发布。核验不涵盖完整几何、字体、排版和全部关联关系。
+
 ### 导出明细表到 Excel
 
 例如：“把这张 EXB 的第一张明细表导出为新的 Excel，列出材料用量、明确标为外购的项目和待核对项。”
@@ -331,6 +341,8 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
 | `caxa_update_bom` | 预览修改明细表已有单元格，另存并核对整表 | `file_path`、`output_path`、`space_name`、`file_revision`、`edits`、`preview_id` |
+| `caxa_export_bom_edit_excel` | 导出可回写明细和零件图核对结果 | `folder_path`、`output_path`、`files`、`recursive` |
+| `caxa_import_bom_excel` | 预览差异、核算总重、按图号联动标题栏，确认后发布新副本和报告 | `folder_path`、`workbook_path`、`output_folder`、`files`、`recursive`、`sync_titles`、`preview_id` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
 | `caxa_scan_titleblock_templates` | 按标题栏与图框字段分组、比对参照图、为各组准备导表参数 | `folder_path`、`reference_file`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |

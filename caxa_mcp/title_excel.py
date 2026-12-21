@@ -95,22 +95,26 @@ def _read_book(path):
     with path.open('rb') as stream:
         data = stream.read(8 * 1024 * 1024 + 1)
     if len(data) > 8 * 1024 * 1024:
-        raise ValueError('Use a title workbook up to 8 MiB.')
+        raise ValueError('Use a workbook up to 8 MiB.')
     return data
 
 
-def _tables(data):
+def _read_tabs(data, operation):
     try:
         with ZipFile(BytesIO(data)) as archive:
             items = archive.infolist()
             if len(items) > 256 or sum(i.file_size for i in items) > 32 * 1024 * 1024:
-                raise ValueError('Workbook exceeds the title template limits.')
+                raise ValueError('Workbook exceeds the template limits.')
             if any(i.filename.lower().startswith(('xl/externallinks/', 'xl/vbaproject', 'xl/embeddings/')) for i in items):
                 raise ValueError('Use the exported .xlsx without external links, macros or embedded files.')
     except BadZipFile as exc:
-        raise ValueError('Not a readable .xlsx title workbook.') from exc
-    with TemporaryDirectory(prefix='caxa-title-') as tmp:
-        tabs = json.loads(reports._excel(data, '--read-title', tmp))
+        raise ValueError('Not a readable .xlsx workbook.') from exc
+    with TemporaryDirectory(prefix='caxa-excel-') as tmp:
+        return json.loads(reports._excel(data, operation, tmp))
+
+
+def _tables(data):
+    tabs = _read_tabs(data, '--read-title')
     if len(tabs) != 2 or {t['name'] for t in tabs} != {_EDIT, _BASE}:
         raise ValueError('Keep the two exported sheets: 图纸填写 and 导出底稿.')
     tables = {t['name']: t['data'] for t in tabs}

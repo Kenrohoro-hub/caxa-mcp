@@ -54,6 +54,20 @@ def _selection(root, recursive, files):
     return dict(sorted(selected.items()))
 
 
+def _folders(folder_path, output_folder):
+    root, output = Path(folder_path).expanduser(), Path(output_folder).expanduser()
+    if not root.is_absolute() or not output.is_absolute():
+        raise ValueError('Use absolute input and output folders.')
+    root = root.resolve(strict=True)
+    _validate_name(output.name)
+    output = output.parent.resolve(strict=True) / output.name
+    if (root == root.parent or not root.is_dir() or not output.parent.is_dir() or output.is_relative_to(root)):
+        raise ValueError('Use a project folder and a new output folder outside the input tree.')
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f'Choose a new output folder: {output}')
+    return root, output
+
+
 def _read_unchanged(path, revision):
     if path.resolve(strict=True) != path:
         raise ValueError(f'Redirected source: {path.name}')
@@ -63,7 +77,7 @@ def _read_unchanged(path, revision):
     return data
 
 
-def _publish_set(output, rows, jobs, unchanged):
+def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None):
     # Windows directory rename refuses even an empty destination created during verification.
     if os.name != 'nt':
         raise ValueError('Batch publication requires Windows non-replacing directory rename.')
@@ -76,7 +90,7 @@ def _publish_set(output, rows, jobs, unchanged):
             path, before, payload = jobs[row['file']]
             data = _read_unchanged(path, row['source_revision'])
             if row['changes']:
-                receipt, data = sheets._fill_verified(data, before, row['changes'], payload)
+                receipt, data = (writer or sheets._fill_verified)(data, before, row['changes'], payload)
                 if data is None:
                     failure.update(receipt)
                     return failure
@@ -89,6 +103,14 @@ def _publish_set(output, rows, jobs, unchanged):
                 stream.write(data)
             row['output_revision'] = exb._revision(data)
         failure.pop('file')
+        if report is not None:
+            if stage.resolve(strict=True) != stage:
+                raise ValueError('Redirected staging directory.')
+            report_file = stage / 'changes.json'
+            report_data = json.dumps({**report, 'drawings': rows}, ensure_ascii=False, indent=2).encode()
+            with report_file.open('xb') as stream:
+                created[report_file] = os.fstat(stream.fileno())
+                stream.write(report_data)
         unchanged()
         if stage.resolve(strict=True) != stage or set(stage.iterdir()) != created.keys():
             raise ValueError('Unexpected staging directory contents.')
@@ -97,6 +119,9 @@ def _publish_set(output, rows, jobs, unchanged):
             if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
                     or exb._revision(exb._read_bytes(target)) != row['output_revision']):
                 raise ValueError(f'Staged copy changed: {target.name}')
+        if report is not None and (not os.path.samestat(created[report_file], report_file.lstat())
+                                   or report_file.stat().st_nlink != 1 or report_file.read_bytes() != report_data):
+            raise ValueError('Staged change report changed.')
         stage.rename(output)
         stage = None
         return None
@@ -139,16 +164,7 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
                *, workbook=None):
     if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
         raise ValueError('Unsupported naming or source mode.')
-    root, output = Path(folder_path).expanduser(), Path(output_folder).expanduser()
-    if not root.is_absolute() or not output.is_absolute():
-        raise ValueError('Use absolute input and output folders.')
-    root = root.resolve(strict=True)
-    _validate_name(output.name)
-    output = output.parent.resolve(strict=True) / output.name
-    if (root == root.parent or not root.is_dir() or not output.parent.is_dir() or output.is_relative_to(root)):
-        raise ValueError('Use a project folder and a new output folder outside the input tree.')
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(f'Choose a new output folder: {output}')
+    root, output = _folders(folder_path, output_folder)
     selected = _selection(root, recursive, files)
     edit = bool(title_fields or frame_fields or any(any(p.values()) for _, p in selected.values()))
     if edit and source == 'offline':

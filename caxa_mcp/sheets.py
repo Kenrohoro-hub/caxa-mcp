@@ -1,7 +1,7 @@
 """Read one EXB sheet, preserving the distinction between display caches and live CRX data."""
 from bisect import bisect_right
 from collections import Counter
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import hashlib
 import json
 import math
@@ -310,7 +310,33 @@ class BomEdit(TypedDict):
     new: str
 
 
-def _bom_request(before, space_name, edits):
+_WEIGHT_PAIRS = (('单件', '总计'), ('单重', '总重'), ('单件重量', '总重量'), ('单件质量', '总质量'),
+                 ('单重(kg)', '总重(kg)'), ('单重（kg）', '总重（kg）'))
+_DECIMAL = re.compile(r'[0-9]{1,15}(?:\.[0-9]{1,8})?')
+
+
+def _weight_columns(headers):
+    names = [(h or '').strip().casefold() for h in headers]
+    unit = [i for i, h in enumerate(names) if h in {a for a, _ in _WEIGHT_PAIRS}]
+    total = [i for i, h in enumerate(names) if h in {b for _, b in _WEIGHT_PAIRS}]
+    if len(unit) == len(total) == 1 and (names[unit[0]], names[total[0]]) in _WEIGHT_PAIRS:
+        return unit[0], total[0]
+    return None
+
+
+def _weight(quantity, unit):
+    if not all(isinstance(v, str) and _DECIMAL.fullmatch(v) and Decimal(v) > 0 for v in (quantity, unit)):
+        raise ValueError('Weight calculation requires positive decimal quantity and unit weight.')
+    with localcontext() as context:
+        context.prec = 48
+        value = format(Decimal(quantity) * Decimal(unit), 'f')
+    value = value.rstrip('0').rstrip('.') if '.' in value else value
+    if not _DECIMAL.fullmatch(value):
+        raise ValueError('Weight would require rounding or exceed the supported precision.')
+    return value
+
+
+def _bom_request(before, space_name, edits, *, recalculate_weights=False):
     _check_page(before, space_name)
     table = before.get('bom')
     if not table or not table.get('rows'):
@@ -324,6 +350,10 @@ def _bom_request(before, space_name, edits):
         raise ValueError('A complete native table and one unambiguous serial column are required.')
     allowed = {headers[i]: (role, i) for role, i in columns.items()
                if role in ('quantity', 'name', 'material', 'remark')}
+    weights = _weight_columns(headers) if recalculate_weights and 'quantity' in columns else None
+    if weights:
+        allowed[headers[weights[0]]] = ('unit_weight', weights[0])
+    weight_inputs = {}
     # The native table often prefixes serials with $. Require the exact raw value, but
     # do not treat two visually identical numbers as distinct targets.
     serials = Counter((r[key] or '').strip().removeprefix('$').strip() for r in rows)
@@ -353,14 +383,32 @@ def _bom_request(before, space_name, edits):
             continue
         if any(v.lstrip().startswith(('=', '$', '@', '+')) or '%<' in v for v in (old, new)):
             raise ValueError('Formulas and linked BOM cells are not supported.')
-        if role == 'quantity':
-            if not all(re.fullmatch(r'[0-9]{1,15}(?:\.[0-9]{1,8})?', v) for v in (old, new)) or Decimal(new) <= 0:
-                raise ValueError('Quantity requires a numeric old value and a positive decimal string.')
+        if role in ('quantity', 'unit_weight'):
+            if (not _DECIMAL.fullmatch(new) or Decimal(new) <= 0
+                    or (old or role == 'quantity') and not _DECIMAL.fullmatch(old)):
+                raise ValueError('Quantity or unit weight requires a positive decimal string and numeric old value.')
             if any(re.search(r'总计|合计|总重|总质|总价|金额|total', h or '', re.I) and (v is None or v.strip())
-                   for h, v in zip(headers, row)):
+                   and not (weights and i == weights[1]) for i, (h, v) in enumerate(zip(headers, row))):
                 raise ValueError('Row has a dependent total. Quantity change would require recalculation.')
+            if weights:
+                weight_inputs.setdefault(n, row.copy())[col] = new
         changes.append({'section': 'bom', **edit})
         lines.append('\t'.join((str(n), headers[key], serial, header, old, new)))
+    for n, values in weight_inputs.items():
+        unit, total = weights
+        old = values[total]
+        if values[unit] == old == '':
+            continue  # No weight on this row. Never turn a missing weight into zero.
+        if old is None or (old and not _DECIMAL.fullmatch(old)):
+            raise ValueError('Refuse a linked or nonnumeric total weight.')
+        new = _weight(values[columns['quantity']], values[unit])
+        if old and Decimal(old) == Decimal(new):
+            continue
+        changes.append(dict(section='bom', row=n, serial=values[key], column=headers[total], old=old,
+                            new=new, derived='quantity_times_unit_weight'))
+        lines.append('\t'.join((str(n), headers[key], values[key], headers[total], old, new)))
+    if len(changes) > 16:
+        raise ValueError('At most 16 cells including calculated weights per CRX request.')
     return changes, _payload(space_name, lines)
 
 
