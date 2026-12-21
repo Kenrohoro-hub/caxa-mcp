@@ -4,6 +4,7 @@
 #include <oleauto.h>
 #include "dbents.h"
 #include "dbsymtb.h"
+#include "dbPartNo.h"
 #include <cwchar>
 #include <cmath>
 #include <iomanip>
@@ -31,7 +32,7 @@ std::string quote(const wchar_t* text) {
     out << '"';
     return out.str();
 }
-std::string query_space_name(CRxDbDatabase& database, const CRxDbBlockTableRecord& space) {
+std::wstring query_space_name(CRxDbDatabase& database, const CRxDbBlockTableRecord& space) {
     // These CAXA 2027 CRX APIs return BSTRs via CxCHAR* out parameters.
     using Name = std::unique_ptr<CxCHAR, decltype(&SysFreeString)>;
     CxCHAR* value = nullptr;
@@ -39,7 +40,7 @@ std::string query_space_name(CRxDbDatabase& database, const CRxDbBlockTableRecor
     const Name storage_name(value, &SysFreeString);
     check(status, "get_current_space_name");
     if (!value) throw QueryError{"current_space_name_unavailable"};
-    if (std::wcsncmp(value, L"*SpaceBlock_", 12) != 0) return quote(value);
+    if (std::wcsncmp(value, L"*SpaceBlock_", 12) != 0) return value;
 
     CRxDbPaperTable* raw = nullptr;
     check(database.getPaperTable(raw, CRxDb::kForRead), "open_paper_table");
@@ -56,7 +57,7 @@ std::string query_space_name(CRxDbDatabase& database, const CRxDbBlockTableRecor
         if (!paper) throw QueryError{"paper_name_unavailable"};
         CRxDbObjectId paper_id;
         check(papers->getAt(paper, paper_id), "lookup_paper");
-        if (paper_id == current_paper_id) return quote(paper);
+        if (paper_id == current_paper_id) return paper;
     }
     throw QueryError{"current_paper_not_found"};
 }
@@ -88,7 +89,7 @@ std::string query_current_circles() {
         result.imbue(std::locale::classic());
         result << "\"state\":\"queried\",\"document_title\":" << quote(document->docTitle())
                << ",\"document_path\":" << quote(document->fileName())
-               << ",\"space_name\":" << space_name
+               << ",\"space_name\":" << quote(space_name.c_str())
                << ",\"scope\":\"current_space_direct_entities\",\"units\":\"drawing_units\",\"circles\":["
                << std::setprecision(17);
         for (; !it->done() && scanned < 4096 && count < 64; it->step()) {
@@ -154,5 +155,142 @@ std::string open_exb(const std::wstring& path) {
         return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
     } catch (...) {
         return "\"state\":\"failed\",\"reason\":\"host_exception\"";
+    }
+}
+
+namespace {
+void check_size(std::ostringstream& out) {
+    if (out.tellp() > std::streampos(260000)) throw QueryError{"sheet_reply_too_large"};
+}
+
+void field_list(std::ostringstream& out, CRxDbPaperTableRecord& page, bool title) {
+    CRxAttCollInfoObject* raw = nullptr;
+    if (title) page.getTitleInfo(&raw); else page.getFrameInfo(&raw);
+    if (!raw) { out << "null"; return; }
+    auto release = [&](CRxAttCollInfoObject* p) { page.ReleaseAttCollInfoObject(p); };
+    std::unique_ptr<CRxAttCollInfoObject, decltype(release)> fields(raw, release);
+    int count = fields->getAttributesCount();
+    if (count < 0 || count > 512) throw QueryError{"invalid_field_count"};
+    out << '[';
+    for (int i = 0; i < count; ++i) {
+        CxCHAR* name = nullptr; CxCHAR* value = nullptr;
+        fields->getAttributeName(name, i);
+        if (!name) throw QueryError{"field_name_unavailable"};
+        const std::wstring key(name);
+        fields->getAttributeValue(value, key.c_str());
+        if (i) out << ',';
+        out << "{\"index\":" << i << ",\"name\":" << quote(key.c_str()) << ",\"value\":" << quote(value) << '}';
+        check_size(out);
+    }
+    out << ']';
+}
+
+void bom_table(std::ostringstream& out, CRxDbPaperTableRecord& page) {
+    CRxTableInfoObject* raw = nullptr;
+    page.getBomInfo(&raw);
+    if (!raw) { out << "null"; return; }
+    auto release = [&](CRxTableInfoObject* p) { page.ReleaseTableInfoObject(p); };
+    std::unique_ptr<CRxTableInfoObject, decltype(release)> table(raw, release);
+    const int rows = table->getRowCount(), cols = table->getColCount();
+    if (rows < 0 || cols < 0 || rows > 4096 || cols > 128 || rows * cols > 32768 || (rows && !cols))
+        throw QueryError{"unsupported_bom_size"};
+    out << "{\"headers\":[";
+    for (int c = 0; c < cols; ++c) {
+        CxCHAR* value = nullptr;
+        table->getBomHeaderAt(c, value);
+        if (c) out << ',';
+        out << quote(value);
+    }
+    out << "],\"rows\":[";
+    for (int r = 0; r < rows; ++r) {
+        if (r) out << ',';
+        out << '[';
+        for (int c = 0; c < cols; ++c) {
+            CxCHAR* value = nullptr;
+            table->getBomItemAt(r, c, value);
+            if (c) out << ',';
+            out << quote(value);
+        }
+        out << ']';
+        check_size(out);
+    }
+    out << "]}";
+}
+
+void callouts(std::ostringstream& out, CRxDbBlockTableRecord& space) {
+    CRxDbBlockTableRecordIterator* raw = nullptr;
+    check(space.newIterator(raw, true, true), "sheet_iterator");
+    if (!raw) throw QueryError{"iterator_unavailable"};
+    std::unique_ptr<CRxDbBlockTableRecordIterator> it(raw);
+    int scanned = 0, groups = 0;
+    out << '[';
+    for (; !it->done() && scanned < 8192; it->step(), ++scanned) {
+        CRxDbEntity* entity = nullptr;
+        check(it->getEntity(entity, CRxDb::kForRead), "read_sheet_entity");
+        if (!entity) throw QueryError{"entity_unavailable"};
+        const std::unique_ptr<CRxDbEntity, Close> hold(entity);
+        auto number = CRxDbPartNo::cast(entity);
+        if (!number) continue;
+        int n = number->getPartItemCount();
+        if (n < 0 || n > 512) throw QueryError{"invalid_part_number_count"};
+        if (groups++) out << ',';
+        out << '[';
+        for (int i = 0; i < n; ++i) {
+            if (i) out << ',';
+            out << quote(number->getPartItemTxtAt(i));
+        }
+        out << ']';
+        check_size(out);
+    }
+    out << "],\"scanned_entities\":" << scanned << ",\"callouts_truncated\":" << (it->done() ? "false" : "true");
+}
+}
+
+std::string read_sheet(const std::wstring& path) {
+    try {
+        auto manager = crxDocManager;
+        if (!manager || !manager->isApplicationContext()) throw QueryError{"application_context_unavailable"};
+        auto document = manager->mdiActiveDocument();
+        auto matches = [&]() {
+            return document && manager->mdiActiveDocument() == document && document->fileName() &&
+                CompareStringOrdinal(document->fileName(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL;
+        };
+        if (!matches()) throw QueryError{"different_or_unsaved_document"};
+        auto db = document->database();
+        if (!db) throw QueryError{"drawing_database_unavailable"};
+        auto id = db->currentSpaceId();
+        CRxDbBlockTableRecord* block = nullptr;
+        check(crxdbOpenObject(block, id, CRxDb::kForRead), "open_sheet_space");
+        if (!block) throw QueryError{"current_space_unavailable"};
+        const std::unique_ptr<CRxDbBlockTableRecord, Close> space(block);
+        const auto name = query_space_name(*db, *space);
+        CRxDbPaperTable* raw = nullptr;
+        check(db->getPaperTable(raw, CRxDb::kForRead), "open_sheet_table");
+        if (!raw) throw QueryError{"paper_table_unavailable"};
+        const std::unique_ptr<CRxDbPaperTable, Close> papers(raw);
+        CRxDbPaperTableRecord* record = nullptr;
+        check(papers->getAt(name.c_str(), record, CRxDb::kForRead), "open_sheet_page");
+        if (!record) throw QueryError{"paper_record_unavailable"};
+        const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
+        double width = 0, height = 0, scale = 0;
+        page->getPaperSize(width, height);
+        page->getPaperScale(scale);
+        if (!std::isfinite(width) || !std::isfinite(height) || !std::isfinite(scale)) throw QueryError{"invalid_sheet_size"};
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::setprecision(17) << "\"state\":\"sheet_read\",\"document_path\":" << quote(document->fileName())
+            << ",\"space_name\":" << quote(name.c_str()) << ",\"paper_size\":[" << width << ',' << height
+            << "],\"paper_scale\":" << scale << ",\"title\":";
+        field_list(out, *page, true);
+        out << ",\"frame\":"; field_list(out, *page, false);
+        out << ",\"bom\":"; bom_table(out, *page);
+        out << ",\"callouts\":"; callouts(out, *space);
+        check_size(out);
+        if (!matches() || !(db->currentSpaceId() == id)) throw QueryError{"active_sheet_changed"};
+        return out.str();
+    } catch (const QueryError& error) {
+        return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
+    } catch (...) {
+        return "\"state\":\"failed\",\"reason\":\"sheet_host_exception\"";
     }
 }

@@ -1,20 +1,24 @@
 # CAXA 2027 原生 CRX 控制
 
-通过[同一个 MCP 入口](../README.md#本地开发版连接)调用 **CAXA 电子图板 2027 x64** 已加载的 CRX 模块。0.5 能原生打开 EXB、切回已打开的文档，以及读取和核对当前页的独立圆。不模拟按键，也不直接改写磁盘上的 EXB。图板仍需运行；不保证完全无窗口或所有文件都不会弹出对话框。**原生改图和保存未开放。**
+通过[同一个 MCP 入口](../README.md#本地开发版连接)调用 **CAXA 电子图板 2027 x64** 已加载的 CRX 模块。0.6 能打开 EXB、切回已打开的文档，读取标题栏、图框、明细表和序号对象，以及读取和核对当前页的独立圆。不模拟按键，也不直接改写磁盘上的 EXB。图板仍需运行；不保证完全无窗口或所有文件都不会弹出对话框。**原生改图和保存未开放。**
 
 ## 一次加载，按路径控制
 
 1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027/CaxaNativeControl.crx`。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
-2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=0.5`，并且能力列表含 `open_exb`。也可单独调用 `caxa_native_status`。
+2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=0.6`，并且能力列表含 `open_exb`、`read_sheet`。也可单独调用 `caxa_native_status`。
 3. Agent 将 EXB 的完整路径传给 `caxa_open_drawing`。成功须核对 CAXA 活动文档的路径；`already_open=true` 表示复用已经打开的文档。请求 `zoom_extents` 不会在 CRX 路线上发送按键。可明确选择 `use_window=true` 使用旧窗口路线，但 CRX 不可用或结果未知时不会自动切换。
 4. Agent 调用 `caxa_native_query`，用 `expected_path` 和 `expected_space` 核对读图结果。最多扫描 4096 个图元、返回 64 个独立圆，不遍历图块；数值按图纸坐标单位。查询不切图，路径或页名不符时不返回圆数据。
 5. 如需和文件逐圆核对，调用 `caxa_native_verify_circles`，传 `file_path` 和 `caxa_inspect_exb` 查到的 `space_id`。这一步需要[可选的 `ezexb` 依赖](../README.md#原生-exb-改孔径本地开发版)。`circles_verified` 只证明路径、图纸空间和独立圆匹配，不表示标注或其他图元均已核对。
 
-**实机验收：**通过标准 MCP 入口连接隔离运行的 CAXA 2027 和 CRX 0.5，打开了带中文和空格的 `Samples/Mng/Pic8.exb` 测试副本。重复打开和切回已开文档都复用了原文档。同名异路径及错误页名被拒绝；`Paper1`（磁盘 `space_id=-7`）扫描了 203 个图元，未截断，41 个独立圆的圆心与半径逐一和磁盘一致。原样图及副本的 SHA-256 不变。该测试不代表日常使用实例已经加载新模块。
+6. 通过 `caxa_inspect_drawing_info` 和 `caxa_read_bom` 传入 `source="native"`、完整路径和页名；插件在读图前后核对活动文档。数据表为当前图页的 CRX 表，不把空序号文字当作缺件。上限 4096 行、128 列、32768 个单元格、约 254 KiB 的单次原生快照；超限整表拒绝，不拿截断结果统计。
+
+**0.6 实机验收：** 主 MCP 连接独立的 2027，按路径打开官方 Pic8、RS250、HM-00、samples07 副本。三张有明细表的样图分别 33、8、31 行，数量分别为 137、8、39。忽略样图原生序号的 `$` 前缀及原生独有列后，显示缓存与原生共有列一致。原生可数序号对象，但样图返回空序号文字；离线可读缓存文字，不代表关联完整。错误路径与图页均不返回字段。
+
+**0.5 实机验收：**通过标准 MCP 入口连接隔离运行的 CAXA 2027 和 CRX 0.5，打开了带中文和空格的 `Samples/Mng/Pic8.exb` 测试副本。重复打开和切回已开文档都复用了原文档。同名异路径及错误页名被拒绝；`Paper1`（磁盘 `space_id=-7`）扫描了 203 个图元，未截断，41 个独立圆的圆心与半径逐一和磁盘一致。原样图及副本的 SHA-256 不变。该测试不代表日常使用实例已经加载新模块。
 
 | 回执 | 如何处理 |
 | --- | --- |
-| `plugin_not_connected` / `plugin_update_required` | 确认 CAXA 2027 已加载 0.5。只看到程序窗口或旧版握手不算接通新版。 |
+| `plugin_not_connected` / `plugin_update_required` | 确认 CAXA 2027 已加载 0.6。只看到程序窗口或旧版握手不算接通新版。 |
 | `host_not_unique_or_unverified` | 不会猜选图板实例或连接身份不明的进程。 |
 | `host_window_unavailable_or_modal` | 先核对图板是否正在等待对话框处理。模块不替用户确认对话框。 |
 | `different_or_unsaved_document` / `drawing_space_mismatch` | 核对活动图的完整路径和图纸空间。 |

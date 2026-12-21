@@ -79,6 +79,12 @@ graph TD
 
 ---
 
+## EXB 标题栏、图框与明细表（开发版）
+
+- `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。
+- `caxa_read_bom(file_path, space_name, source, table_index, offset, limit, revision)`：按表返回表头、保留空格位的数据行及整表数量统计。第一页可省略页码参数；以相同参数、`revision` 和 `next_offset` 继续。表号与偏移从 0 开始，诊断中的行号从 1 开始。`quantity_total` 只有全部数量可解析时才返回；材料空键代表未填写。不得跨表、跨单位或跨来源直接相加。
+- 离线数据是已存的显示缓存；`reader_complete`、`diagnostics` 和 `unresolved` 提示局限。CRX 按当前图页的原生数据表读数，可能包含显示层没有的列及内部序号格式。两者均不展开合并行、隐藏项和多级装配；不是已审核的采购清单。
+
 ## Windows x64 便携包
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
@@ -175,7 +181,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 本地开发版连接
 
-用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 22 项工具；不必为 CRX 另配一个 MCP 服务。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 24 项工具；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`

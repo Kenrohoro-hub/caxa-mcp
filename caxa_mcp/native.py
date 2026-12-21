@@ -79,7 +79,7 @@ def _exchange(pid, op, key, timeout=1.0, *, path: Path | None = None):
         while time.monotonic() < deadline:
             _, available, _ = win32pipe.PeekNamedPipe(h, 0)
             if available:
-                if available > 16384:
+                if available > 262144:
                     raise ValueError('reply too large')
                 _, raw = win32file.ReadFile(h, available)
                 reply = json.loads(raw)
@@ -163,6 +163,29 @@ def caxa_native_query(
             reason = 'drawing_space_mismatch'
         if reason is not None:
             return {**{k: v for k, v in receipt.items() if k != 'circles'}, 'state': 'not_verified', 'reason': reason}
+    return receipt
+
+
+def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
+    """Request a single in-memory sheet snapshot without activating or editing a document."""
+    path = exb_workflow._exb_path(file_path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() != '.exb':
+        raise ValueError(f'Not an existing EXB file: {path}')
+    status = caxa_native_status()
+    if status['state'] != 'ready':
+        return {**status, 'execution': 'not_started'}
+    if 'read_sheet' not in status.get('capabilities', []):
+        return {'state': 'not_started', 'reason': 'plugin_update_required', 'plugin_version': status.get('plugin_version')}
+    receipt = _submit({**status, 'state': 'host_found'}, uuid4().hex, 'sheet', path)
+    if receipt['state'] != 'sheet_read':
+        return receipt
+    reason = None
+    if not _same_path(receipt.get('document_path'), path):
+        reason = 'different_or_unsaved_document'
+    elif not receipt.get('space_name') or (expected_space is not None and receipt['space_name'] != expected_space):
+        reason = 'drawing_space_mismatch'
+    if reason:
+        return {'state': 'not_verified', 'reason': reason, 'request_id': receipt.get('request_id')}
     return receipt
 
 
