@@ -9,6 +9,8 @@ from typing import Literal
 
 from . import exb_workflow as exb, reports, sheets
 
+TITLE_ALIASES = {'number': ('图纸编号', '图号', '图样代号', '图纸代号'), 'name': ('图纸名称', '图名', '零件名称'),
+                 'material': ('材料名称', '材料', '材质')}
 _STANDARD = re.compile(r'^(?:GB|JB|HG|DIN|ISO|JIS|EN|ANSI|BS)(?:/T)?\s*\d', re.I)
 _LABELS = {
     'unreadable': '未能读图', 'missing_number': '标题栏图号未识别或为空', 'ambiguous_title': '标题栏信息有歧义',
@@ -63,8 +65,7 @@ def _title(sheet):
     if len(blocks) != 1:
         return {}, bool(blocks)
     result, ambiguous = {}, False
-    for key, names in [('number', ('图纸编号', '图号', '图样代号', '图纸代号')),
-                       ('name', ('图纸名称', '图名', '零件名称')), ('material', ('材料名称', '材料', '材质'))]:
+    for key, names in TITLE_ALIASES.items():
         values = {(f['value'] or '').strip() for f in blocks[0]['fields'] if (f['name'] or '').strip() in names}
         values.discard('')
         if len(values) == 1:

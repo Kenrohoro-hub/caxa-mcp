@@ -155,8 +155,14 @@ class TitleExcelStdioTests(IsolatedAsyncioTestCase):
             endpoint = StdioServerParameters(command=sys.executable, args=['-B', '-u', str(entry)])
             async with stdio_client(endpoint) as streams, ClientSession(*streams) as session:
                 await session.initialize()
+                scan = await session.call_tool('caxa_scan_titleblock_templates', dict(
+                    folder_path=str(folder), reference_file=sample.name))
+                self.assertFalse(scan.isError, scan.content[0].text[:400])
+                group = scan.structuredContent['groups']['items'][0]
+                self.assertFalse(any(group['difference'].values()))
+                self.assertEqual(group['files'], [sample.name])
                 export = await session.call_tool('caxa_export_titleblocks_excel', dict(
-                    folder_path=str(folder), output_path=str(book)))
+                    **group['export_args'], output_path=str(book)))
                 self.assertFalse(export.isError, export.content[0].text[:400])
                 self.assertIn('标题栏：图纸编号', export.structuredContent['fields'])
                 self.assertIn('图框：登记', export.structuredContent['fields'])

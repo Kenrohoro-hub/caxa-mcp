@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import batch, drawing_set, dxf_workflow, exb_workflow, native, reports, sheets, title_excel
+from caxa_mcp import batch, drawing_set, dxf_workflow, exb_workflow, native, reports, sheets, templates, title_excel
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
@@ -30,6 +30,7 @@ mcp.add_tool(sheets.caxa_inspect_drawing_info)
 mcp.add_tool(sheets.caxa_read_bom)
 mcp.add_tool(sheets.caxa_update_titleblock)
 mcp.add_tool(batch.caxa_batch_update_titleblocks)
+mcp.add_tool(templates.caxa_scan_titleblock_templates)
 mcp.add_tool(title_excel.caxa_export_titleblocks_excel)
 mcp.add_tool(title_excel.caxa_import_titleblocks_excel)
 mcp.add_tool(reports.caxa_export_bom_excel)

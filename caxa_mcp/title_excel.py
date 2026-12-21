@@ -1,5 +1,4 @@
 """Editable title/frame workbooks for saved EXBs. A workbook is input, never a write authority."""
-from collections import Counter
 from dataclasses import dataclass
 from io import BytesIO
 import json
@@ -8,38 +7,11 @@ from tempfile import TemporaryDirectory
 from typing import Any, Literal
 from zipfile import BadZipFile, ZipFile
 
-from . import batch, exb_workflow as exb, reports, sheets
+from . import batch, exb_workflow as exb, reports, sheets, templates
 
 _EDIT, _BASE = '图纸填写', '导出底稿'
 _IDS = ['图纸文件', '图页']
 _CHECK = '原图与底稿校验码'
-_SECTIONS = {'标题栏': 'title', '图框': 'frame'}
-_DEFAULTS = {'title': ('图纸编号', '图号', '图样代号', '图纸代号', '图纸名称', '图名', '零件名称',
-                       '材料名称', '材料', '材质', '单位名称'), 'frame': ('登记',)}
-
-
-def _folder(folder_path):
-    root = Path(folder_path).expanduser()
-    if not root.is_absolute() or root == root.parent:
-        raise ValueError('Choose an absolute drawing folder, not a drive root.')
-    root = root.resolve(strict=True)
-    if root == root.parent or not root.is_dir():
-        raise ValueError('Choose an existing drawing folder.')
-    return root
-
-
-def _fields(sheet):
-    result = {}
-    for label, section in _SECTIONS.items():
-        blocks = [b for b in sheet[section] if not b.get('hidden')]
-        if len(blocks) != 1:
-            continue
-        names = Counter(f['name'] for f in blocks[0]['fields'])
-        for f in blocks[0]['fields']:
-            name = f['name']
-            if names[name] == 1 and sheets._writable_field(name) and isinstance(f['value'], str):
-                result[f'{label}：{name}'] = f['value']
-    return result
 
 
 def _columns(headers):
@@ -49,9 +21,9 @@ def _columns(headers):
     result = []
     for h in headers[2:]:
         label, _, name = h.partition('：')
-        if label not in _SECTIONS or not sheets._writable_field(name) or len(h) > 240:
+        if label not in templates.SECTIONS or not sheets._writable_field(name) or len(h) > 240:
             raise ValueError(f'Unknown or protected field: {h!r}')
-        result.append((_SECTIONS[label], name))
+        result.append((templates.SECTIONS[label], name))
     return result
 
 
@@ -62,24 +34,22 @@ def _stamp(headers, names, row, revision):
 
 def caxa_export_titleblocks_excel(folder_path: str, output_path: str, title_fields: list[str] | None = None,
                                   frame_fields: list[str] | None = None, files: list[str] | None = None,
-                                  recursive: bool = False, source: Literal['offline', 'native_file'] = 'offline') -> dict[str, Any]:
+                                  recursive: bool = False, source: Literal['offline', 'native_file'] = 'offline',
+                                  expected_template_id: str | None = None) -> dict[str, Any]:
     """Export one editable row per saved single-page EXB to a NEW .xlsx. No CAD changes.
 
     Both field lists omitted: use common drawing number, name, material, company and registration fields.
     Otherwise provide 1–16 exact, shared title_fields/frame_fields. files selects exact relative EXB paths.
     Edit only field cells in 图纸填写 as literal text. Do not clear cells, add/delete rows or edit 导出底稿.
+    Use expected_template_id from caxa_scan_titleblock_templates to reject changed field structures.
     Prefer native_file for new EXBs or inconsistent display caches. See caxa_import_titleblocks_excel.
     """
-    root, output = _folder(folder_path), reports._output(output_path)
-    if source not in ('offline', 'native_file'):
-        raise ValueError('Use only saved EXBs.')
-    if files is not None and len(set(files)) != len(files):
-        raise ValueError('Select each file only once.')
-    scope = None if files is None else {name: {} for name in files}
+    root, output = templates.folder(folder_path), reports._output(output_path)
+    scope = templates.scope(files, source)
     selected = batch._selection(root, recursive, scope)
     automatic = title_fields is None and frame_fields is None
-    chosen = _DEFAULTS if automatic else {'title': title_fields or [], 'frame': frame_fields or []}
-    fields = [f'{label}：{key}' for label, section in _SECTIONS.items() for key in chosen[section]]
+    chosen = templates.DEFAULT_FIELDS if automatic else {'title': title_fields or [], 'frame': frame_fields or []}
+    fields = [f'{label}：{key}' for label, section in templates.SECTIONS.items() for key in chosen[section]]
     _columns(_IDS + fields)
     versions, data, partial = {}, {}, []
     for name, (path, _) in selected.items():
@@ -88,7 +58,9 @@ def caxa_export_titleblocks_excel(folder_path: str, output_path: str, title_fiel
             return {**sheet, 'file': name, 'published': False}
         if source == 'native_file' and sheet.get('paper_count') != 1:
             raise ValueError(f'{name}: select single-page EXB files only.')
-        values = _fields(sheet)
+        sections, values = templates.describe(sheet)
+        if expected_template_id is not None and templates.template_id(sections) != expected_template_id:
+            raise ValueError(f'{name}: template fields changed. Scan templates again before exporting.')
         if automatic:
             fields = [key for key in fields if key in values]
         else:
@@ -182,7 +154,7 @@ def caxa_import_titleblocks_excel(folder_path: str, workbook_path: str, output_f
     Review drawings[].changes and output_name. Repeat identical arguments with preview_id only after confirmation.
     No edits to source files, workbook, active drawing or sign-off fields. Never retry an uncertain CRX receipt.
     """
-    root, path = _folder(folder_path), Path(workbook_path).expanduser()
+    root, path = templates.folder(folder_path), Path(workbook_path).expanduser()
     if not path.is_absolute() or path.suffix.lower() != '.xlsx' or ':' in path.name:
         raise ValueError('Use the absolute path to an exported .xlsx.')
     path = path.resolve(strict=True)

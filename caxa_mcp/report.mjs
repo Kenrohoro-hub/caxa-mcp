@@ -144,6 +144,17 @@ async function main() {
           }
         }
       }
+      if (tab.name==='模板分组' || tab.name==='字段对比') {
+        const overview=tab.name==='模板分组';
+        for (const [i,row] of tab.rows.entries()) {
+          if (overview) {
+            for (let j=2;j<=4;j++) if (row[j]>0) sheet.getCell(i+1,j).format.fill='#FFF0CA';
+          } else {
+            if (row[4].includes('同名重复')) sheet.getCell(i+1,4).format.fill='#FDE1DB';
+            if (['缺少','新增','数量或状态不同'].includes(row[5])) sheet.getCell(i+1,5).format.fill='#FFF0CA';
+          }
+        }
+      }
       if (tab.name==='待核对') sheet.getRange(`B2:B${tab.rows.length+1}`).format.fill='#FFF0CA';
     }
   } else bom(report);

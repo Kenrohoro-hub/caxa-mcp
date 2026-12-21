@@ -162,6 +162,29 @@ graph TD
 - **审核**：逐张核对 `drawings` 里的 `file`、`changes`（`old` / `new`）、`output_name`、`action` 和 `issues`。`batch_blocked` 不发放确认号，需先处理问题或明确缩小范围。`preview` 不产生交付文件。确认后用**相同参数**加返回的 `preview_id` 再调用；换图、换输出、改字段或文件内容变化都须重做预览。
 - **交付**：`fill_copy` 用 CRX 保存并重开；`byte_copy` 表示没有实际字段变化，原样复制，不转换 EXB 版本。逐份核对暂存文件和源图后，才在 Windows 一次性发布整个新目录。仅 `state="batch_verified"` 且 `published=true` 算成功。接收不确定回执时按 `request_id` 查询，不要重发。若有 `cleanup_pending` 或 `staging_cleanup_pending`，它们指向待核实的临时目录，不是交付结果。
 
+### 识别企业模板并对比字段
+
+例如：“把这个目录里的图纸按标题栏和图框字段分组，拿我指定的样图作参照。列出缺少、新增、重名和不可填的字段，把‘院校名称’也识别为单位。先给我报告，不修改图纸。”
+
+`caxa_scan_titleblock_templates` 只读取已保存的单页 EXB。将占位符换成绝对路径。下面的 `reference_file` 是输入目录中的相对路径，`output_path` 是新的对比报告，可省略：
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/待检查",
+  "recursive": true,
+  "reference_file": "RS250_R2/RS250-1.exb",
+  "aliases": {"company": ["院校名称"]},
+  "output_path": "<WORKSPACE_ROOT>/模板字段对比.xlsx"
+}
+```
+
+1. **分组。** 标题栏和图框分开统计。按可见字段的准确名称、重复次数、可填状态及可见/隐藏块数量分组，忽略文字内容、排列次序、图页名和对象编号。`T01` 等只用于本次清单，`template_id` 才是字段结构标识。分组相同不代表图幅、线框、位置、企业归属或外观相同。隐藏块不参与填表。
+2. **对比。** 指定参照图后，`difference` 分别给出 `missing`、`extra`、`changed`（次数或可填性变化）、`block_counts_changed`。按原名比对，即使“图号”和“图纸编号”都表示编号，也会显示名字差异。未指定就只分组，不猜标准。报告首页统计差异，「字段对比」按区域列出明细，「图纸索引」标明来源与未完整解析的文件。报告不可用来回写。
+3. **匹配。** `mapping` 提供标题栏 `number`（图号）、`name`（图名）、`material`（材料）、`company`（单位）和图框 `registration`（登记）。`aliases` 每项可补充 1–16 个精确原名，只在本次扫描中有效，不改全局配置或自动命名规则。多个候选、同名重复、签批保护、原值不可读或块不唯一时不猜填。`sections` 列出可选字段和不可选原因，不返回图纸填入的原文。
+4. **按组导出。** 检查 `groups.items` 中的 `files`、`mapping` 和 `export_args`。把选中组的 `export_args` 原样传给 `caxa_export_titleblocks_excel`，另加新 `output_path`。只预选唯一匹配的字段，可按原名调整 `title_fields`、`frame_fields`；无匹配时 `export_args` 为空，需自行选列。保留 `expected_template_id`，若结构已变则拒绝导出。后续按[填写流程](#用-excel-批量修改标题栏和图框)预览、确认、另存；若企业图号或图名不属于内置命名字段，用 `naming="original"` 保留文件名。
+
+默认 `source="offline"`，`partial_offline_reads` 表示整图解析不完整，未读到不等于原图没有。可用 CAXA 2027 + CRX 0.7 的 `source="native_file"` 复查。`templates_partial` 的 `errors` 列出未分组图纸；原生请求未完成时停止扫描，不把不完整结果交给导表步骤。`files` 可限定相对路径，参照图必须在选择中。目录上限同批量填写。默认每页 5 组，`limit` 为 1–20；后续页用原参数、`revision` 和 `groups.next_offset` 作为 `offset`，不再传 `output_path`。首份报告包含全部组，对比明细上限 4096 行。
+
 ### 用 Excel 批量修改标题栏和图框
 
 可以直接告诉 Agent：“把待填写文件夹里的 EXB 导出成一张表，我填完后再检查哪些图改了。先给我看每个字段的新旧值和文件名，等我确认后只另存改过的图，不动原图。”
@@ -282,7 +305,8 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
-| `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source` |
+| `caxa_scan_titleblock_templates` | 按标题栏与图框字段分组、比对参照图、为各组准备导表参数 | `folder_path`、`reference_file`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
+| `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 预览、逐图填写并按图号或原名发布整批 EXB 副本 | `folder_path`、`output_folder`、`files`、`title_fields`、`frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
