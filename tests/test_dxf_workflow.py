@@ -106,7 +106,7 @@ class DxfMcpWorkflowTests(unittest.IsolatedAsyncioTestCase):
                         "caxa_apply_hole_resize", "caxa_inspect_exb", "caxa_prepare_exb_hole_resize",
                         "caxa_save_exb_working_copy", "caxa_verify_exb_hole_resize",
                         "caxa_native_status", "caxa_native_query", "caxa_native_verify_circles",
-                        "caxa_inspect_drawing_info", "caxa_read_bom", "caxa_update_titleblock", "caxa_export_bom_excel",
+                        "caxa_inspect_drawing_info", "caxa_read_bom", "caxa_update_bom", "caxa_update_titleblock", "caxa_export_bom_excel",
                         "caxa_check_drawing_set", "caxa_batch_update_titleblocks",
                         "caxa_scan_titleblock_templates", "caxa_export_titleblocks_excel", "caxa_import_titleblocks_excel",
                     })

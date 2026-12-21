@@ -195,3 +195,113 @@ class SheetFillTests(TestCase):
         self.assertTrue(result['mixed_units'])
         self.assertIsNone(result['quantity_total'])
         self.assertIsNone(result['known_quantity_subtotal'])
+
+
+class BomEditTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.source, self.output = root / '装配.exb', root / '更新 明细.exb'
+        self.source.write_bytes(b'original')
+        self.table = {'headers': ['编号', '代号', '名称', '数量', '材料', '总计', '备注'],
+                      'rows': [['$1', 'A', '轴', '2', '45', '12', ''], ['2', 'B', '座', '1', '铝', '', '']]}
+        self.before = dict(state='sheet_read', paper_count=1, space_name='Paper1', paper_scale=1,
+                           title=[{'name': '图号', 'value': 'A-0'}], frame=None, bom=self.table,
+                           callouts=[['1'], ['2']], callouts_truncated=False, scanned_entities=42)
+        self.edits = [dict(row=1, serial='$1', column='材料', old='45', new='40Cr'),
+                      dict(row=2, serial='2', column='数量', old='1', new='2.5'),
+                      dict(row=1, serial='$1', column='备注', old='', new='试制')]
+        self.args = dict(file_path=str(self.source), output_path=str(self.output), space_name='Paper1',
+                         file_revision=sheets.exb._revision(b'original'), edits=self.edits)
+        self.saved = {**self.before, 'bom': {**self.table, 'rows': [
+            ['$1', 'A', '轴', '2', '40Cr', '12', '试制'], ['2', 'B', '座', '2.5', '铝', '', '']]}}
+
+    def test_preview_then_publish_exact_native_cells_only(self):
+        with patch.object(native, 'sheet_copy', side_effect=[(self.before, None), (self.before, None),
+                                                             (self.saved, b'new')]) as copy:
+            plan = sheets.caxa_update_bom(**self.args)
+            self.assertEqual((plan['state'], len(plan['changes'])), ('preview', 3))
+            self.assertFalse(self.output.exists())
+            result = sheets.caxa_update_bom(**self.args, preview_id=plan['preview_id'])
+            self.assertEqual(result['state'], 'bom_verified')
+            self.assertTrue(result['published'] and result['reopened_by_crx'])
+            copy.assert_called_with(b'original', 'Paper1\n1\t编号\t$1\t材料\t45\t40Cr\n2\t编号\t2\t数量\t1\t2.5'
+                                   '\n1\t编号\t$1\t备注\t\t试制', bom=True)
+            self.assertEqual(self.source.read_bytes(), b'original')
+            self.assertEqual(self.table['rows'][0][4], '45')
+            self.assertEqual(self.output.read_bytes(), b'new')
+            with self.assertRaises(FileExistsError):
+                sheets.caxa_update_bom(**self.args, preview_id=plan['preview_id'])
+
+    def test_no_op_and_preview_binding_include_unchanged_edits(self):
+        noop = {**self.edits[0], 'new': '45'}
+        with patch.object(native, 'sheet_copy', return_value=(self.before, None)) as copy:
+            result = sheets.caxa_update_bom(**{**self.args, 'edits': [noop]})
+            self.assertEqual(result['state'], 'no_changes')
+            plan = sheets.caxa_update_bom(**self.args)
+            for change in ({'edits': self.edits[1:]}, {'output_path': str(self.output.with_name('new.exb'))},
+                           {'edits': [*self.edits, dict(row=2, serial='2', column='名称', old='座', new='座')]}):
+                with self.assertRaisesRegex(ValueError, 'Preview again'):
+                    sheets.caxa_update_bom(**{**self.args, **change}, preview_id=plan['preview_id'])
+            self.source.write_bytes(b'new revision')
+            with self.assertRaisesRegex(ValueError, 'file_revision'):
+                sheets.caxa_update_bom(**self.args, preview_id=plan['preview_id'])
+            self.assertTrue(all(len(c.args) == 1 for c in copy.call_args_list))
+            self.assertFalse(self.output.exists())
+
+    def test_bad_cell_identity_values_and_dependent_totals_are_refused(self):
+        first, qty, note = self.edits
+        bad = [[], [first, first], [first] * 17, [{'row': 1}], [{**first, 'extra': 2}],
+               [{**first, 'row': True}], [{**first, 'row': 3}], [{**first, 'serial': '1'}],
+               [{**first, 'old': 'wrong'}], [{**first, 'column': '编号', 'old': '$1'}],
+               [{**first, 'column': '代号', 'old': 'A'}], [{**first, 'column': '总计', 'old': '12'}],
+               [{**first, 'column': '数量', 'old': '2', 'new': '3'}]]
+        bad += [[{**qty, 'new': v}] for v in ('0', '-1', '1e2', '2件', '1.0.0', '0.0000000001', 2)]
+        bad += [[{**note, 'new': v}] for v in ('', ' ', '\n伪造', 'x\ty', '  =A1', '$关联', '改' * 1400)]
+        for edits in bad:
+            with self.subTest(edits=str(edits)[:80]), self.assertRaises(ValueError):
+                sheets._bom_request(self.before, 'Paper1', edits)
+        self.table['rows'][0][4] = '=计算值'
+        with self.assertRaisesRegex(ValueError, 'Formulas'):
+            sheets._bom_request(self.before, 'Paper1', [{**first, 'old': '=计算值'}])
+
+    def test_missing_ambiguous_or_incomplete_table_never_targets_a_row(self):
+        headers = self.table['headers']
+        for table in (None, {'headers': headers, 'rows': []}, {**self.table, 'rows': [None]},
+                      {**self.table, 'rows': [self.table['rows'][0], ['1', '', '', '', '', '', '']]},
+                      {**self.table, 'headers': [*headers[:-1], '序号']},
+                      {**self.table, 'headers': [*headers[:-1], '材质']}):
+            with self.assertRaises(ValueError):
+                sheets._bom_request({**self.before, 'bom': table}, 'Paper1', self.edits[:1])
+        for patch_data in ({'paper_count': 2}, {'space_name': 'other'}, {'callouts_truncated': True}):
+            with self.assertRaises(ValueError):
+                sheets._bom_request({**self.before, **patch_data}, 'Paper1', self.edits)
+
+    def test_any_unrequested_change_or_missing_write_prevents_publication(self):
+        table = self.saved['bom']
+        other = [table['rows'][0], [*table['rows'][1][:-1], '意外改动']]
+        for diff in ({'bom': self.table}, {'bom': {**table, 'rows': other}},
+                     {'bom': {**table, 'rows': table['rows'][::-1]}}, {'bom': {**table, 'headers': []}},
+                     {'title': []}, {'frame': []}, {'callouts': []}, {'paper_scale': 2}, {'scanned_entities': 41}):
+            with patch.object(native, 'sheet_copy', side_effect=[(self.before, None), (self.before, None),
+                                                                 ({**self.saved, **diff}, b'new')]):
+                key = sheets.caxa_update_bom(**self.args)['preview_id']
+                with self.assertRaisesRegex(ValueError, 'after EXB reopen'):
+                    sheets.caxa_update_bom(**self.args, preview_id=key)
+                self.assertFalse(self.output.exists())
+
+    def test_unknown_total_and_embedded_link_are_not_plain_values(self):
+        self.table['rows'][1][5] = None
+        with self.assertRaisesRegex(ValueError, 'dependent total'):
+            sheets._bom_request(self.before, 'Paper1', self.edits[1:2])
+        with self.assertRaisesRegex(ValueError, 'linked'):
+            sheets._bom_request(self.before, 'Paper1', [{**self.edits[0], 'new': '材料%<LINK>%'}])
+
+    def test_older_plugin_stops_before_any_edit_or_fallback(self):
+        status = dict(state='ready', capabilities=['inspect_copy', 'fill_copy'])
+        with patch.object(native, 'caxa_native_status', return_value=status), patch.object(native, '_submit') as submit:
+            result = sheets.caxa_update_bom(**self.args)
+            self.assertEqual((result['reason'], result['published']), ('plugin_update_required', False))
+            self.assertEqual(native.sheet_copy(b'data', 'Paper1\n...', bom=True)[0]['reason'], 'plugin_update_required')
+            submit.assert_not_called()

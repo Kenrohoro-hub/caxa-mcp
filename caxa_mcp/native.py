@@ -194,13 +194,15 @@ def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
     return receipt
 
 
-def sheet_copy(data: bytes, fields: str | None = None) -> tuple[dict, bytes | None]:
+def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False) -> tuple[dict, bytes | None]:
     """Use a detached database. No user file path crosses this operation's pipe boundary."""
     status = caxa_native_status()
     if status['state'] != 'ready':
         return {**status, 'execution': 'not_started'}, None
-    op = 'inspect_copy' if fields is None else 'fill_copy'
-    if op not in status.get('capabilities', []):
+    write_op = 'edit_bom_copy' if bom else 'fill_copy'
+    op = 'inspect_copy' if fields is None else write_op
+    capabilities = status.get('capabilities', [])
+    if op not in capabilities or (bom and write_op not in capabilities):
         return {'state': 'not_started', 'reason': 'plugin_update_required'}, None
     key = uuid4().hex
     folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)

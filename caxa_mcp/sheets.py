@@ -8,6 +8,8 @@ import math
 import re
 from typing import Literal
 
+from typing_extensions import TypedDict
+
 from . import exb_workflow as exb, native
 
 Source = Literal['offline', 'native', 'native_file']
@@ -133,8 +135,8 @@ def _snapshot(file_path, space_name, source):
     for key in ('title', 'frame'):
         sheet[key] = [] if sheet[key] is None else [{'fields': sheet[key]}]
     sheet.update(source=source, scope='active_paper_crx' if source == 'native' else 'saved_paper_crx')
-    # Request IDs change between pages. Bind continuation to actual sheet contents instead.
-    stable = {k: v for k, v in sheet.items() if k not in ('request_id', 'pid')}
+    # Opening an unrelated document or polling another request does not change this sheet.
+    stable = {k: v for k, v in sheet.items() if k not in ('request_id', 'pid', 'open_document_count')}
     sheet['revision'] = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
     return sheet
 
@@ -276,26 +278,106 @@ def _check_saved(before, after, changes):
             raise ValueError(f'Unexpected {section} after EXB reopen. No output published.')
 
 
-def _field_request(before, space_name, title_fields, frame_fields):
+def _check_page(before, space_name):
     if not space_name.strip() or any(ord(c) < 32 for c in space_name):
         raise ValueError('An exact single-line space_name is required.')
     if before.get('paper_count') != 1:
         raise ValueError('Filling requires a single-page EXB. No output published.')
     if before['space_name'] != space_name or before['callouts_truncated']:
         raise ValueError('Wrong paper or incomplete part scan. No output published.')
-    changes = _changes(before, title_fields, frame_fields)
-    payload = '\n'.join([space_name] + ['\t'.join((c['section'][0].upper(), c['name'], c['new'])) for c in changes])
+
+
+def _payload(space_name, lines):
+    payload = '\n'.join([space_name, *lines])
     if len(payload.encode('utf-8')) > 4000:
         raise ValueError('Too many field bytes for one CRX request (4000 UTF-8 bytes maximum).')
-    return changes, payload
+    return payload
+
+
+def _field_request(before, space_name, title_fields, frame_fields):
+    _check_page(before, space_name)
+    changes = _changes(before, title_fields, frame_fields)
+    lines = ['\t'.join((c['section'][0].upper(), c['name'], c['new'])) for c in changes]
+    return changes, _payload(space_name, lines)
+
+
+class BomEdit(TypedDict):
+    __pydantic_config__ = {'extra': 'forbid', 'strict': True}
+    row: int
+    serial: str
+    column: str
+    old: str
+    new: str
+
+
+def _bom_request(before, space_name, edits):
+    _check_page(before, space_name)
+    table = before.get('bom')
+    if not table or not table.get('rows'):
+        raise ValueError('No native BOM rows on this paper.')
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 16:
+        raise ValueError('Provide 1–16 existing BOM cells per copy.')
+    headers, rows = table['headers'], table['rows']
+    columns, _ = _columns(headers)
+    key = columns.get('serial')
+    if key is None or any(not isinstance(r, list) or len(r) != len(headers) for r in rows):
+        raise ValueError('A complete native table and one unambiguous serial column are required.')
+    allowed = {headers[i]: (role, i) for role, i in columns.items()
+               if role in ('quantity', 'name', 'material', 'remark')}
+    # The native table often prefixes serials with $. Require the exact raw value, but
+    # do not treat two visually identical numbers as distinct targets.
+    serials = Counter((r[key] or '').strip().removeprefix('$').strip() for r in rows)
+    changes, lines, seen = [], [], set()
+    for edit in edits:
+        if not isinstance(edit, dict) or set(edit) != {'row', 'serial', 'column', 'old', 'new'}:
+            raise ValueError('Each edit needs exactly row, serial, column, old and new.')
+        n, serial, header, old, new = (edit[k] for k in ('row', 'serial', 'column', 'old', 'new'))
+        if type(n) is not int or not 1 <= n <= len(rows):
+            raise ValueError('Row must be a 1-based native BOM row number.')
+        if any(not isinstance(v, str) or any(ord(ch) < 32 for ch in v)
+               for v in (headers[key], serial, header, old, new)) or not new.strip():
+            raise ValueError('Use exact single-line strings and a nonempty new value.')
+        row = rows[n - 1]
+        visible = serial.strip().removeprefix('$').strip()
+        if not visible or serial != row[key] or serials[visible] != 1:
+            raise ValueError(f'Wrong or ambiguous native serial at row {n}.')
+        if header not in allowed:
+            raise ValueError(f'Protected, unknown or ambiguous BOM column: {header!r}.')
+        role, col = allowed[header]
+        if (n, col) in seen:
+            raise ValueError(f'Duplicate BOM cell at row {n}, {header!r}.')
+        seen.add((n, col))
+        if row[col] != old:
+            raise ValueError(f'Old value mismatch at row {n}, {header!r}. Read native_file again.')
+        if old == new:
+            continue
+        if any(v.lstrip().startswith(('=', '$', '@', '+')) or '%<' in v for v in (old, new)):
+            raise ValueError('Formulas and linked BOM cells are not supported.')
+        if role == 'quantity':
+            if not all(re.fullmatch(r'[0-9]{1,15}(?:\.[0-9]{1,8})?', v) for v in (old, new)) or Decimal(new) <= 0:
+                raise ValueError('Quantity requires a numeric old value and a positive decimal string.')
+            if any(re.search(r'总计|合计|总重|总质|总价|金额|total', h or '', re.I) and (v is None or v.strip())
+                   for h, v in zip(headers, row)):
+                raise ValueError('Row has a dependent total. Quantity change would require recalculation.')
+        changes.append({'section': 'bom', **edit})
+        lines.append('\t'.join((str(n), headers[key], serial, header, old, new)))
+    return changes, _payload(space_name, lines)
 
 
 def _fill_verified(data, before, changes, payload):
-    after, saved = native.sheet_copy(data, payload)
+    bom = bool(changes) and changes[0]['section'] == 'bom'
+    after, saved = native.sheet_copy(data, payload, bom=True) if bom else native.sheet_copy(data, payload)
     if after['state'] != 'sheet_read':
         return after, None
     if not saved or saved == data:
         raise ValueError('No changed EXB was saved. No output published.')
+    if bom:
+        # Compare the entire reopened table against the original plus only the approved edits.
+        table = before['bom']
+        rows = [row.copy() for row in table['rows']]
+        for c in changes:
+            rows[c['row'] - 1][table['headers'].index(c['column'])] = c['new']
+        before = {**before, 'bom': {**table, 'rows': rows}}
     _check_saved(before, after, changes)
     return after, saved
 
@@ -310,6 +392,26 @@ def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
     deletion or template replacement. A changed scale label does not change the drawing scale. The new file
     uses the CAXA current EXB format. Checks reopened attributes, BOM and callouts, not full geometry/rendering.
     """
+    return _update_copy(file_path, output_path, space_name, preview_id, title_fields, frame_fields)
+
+
+def caxa_update_bom(file_path: str, output_path: str, space_name: str, file_revision: str,
+                    edits: list[BomEdit], preview_id: str | None = None) -> dict:
+    """Preview up to 16 existing BOM cells in a saved single-page EXB, then repeat with preview_id to publish a new EXB.
+
+    Requires CAXA 2027 and CRX 0.8. First call caxa_read_bom(source='native_file'). Use its file_revision,
+    space_name, exact serial (including $), exact column and old text. Each edit: {"row":1,"serial":"$1",
+    "column":"材料","old":"HT200","new":"HT250"}. Row = offset + 1-based position. Only name, material,
+    remark and positive quantity without populated totals. No clearing, formulas, serial or drawing-number edits.
+    Reopens and checks the whole native table and sheet metadata, not all geometry, links or rendering.
+    """
+    if not file_revision or not edits:
+        raise ValueError('Supply file_revision from native_file and at least one BOM edit.')
+    return _update_copy(file_path, output_path, space_name, preview_id, edits=edits, file_revision=file_revision)
+
+
+def _update_copy(file_path, output_path, space_name, preview_id, title_fields=None, frame_fields=None,
+                 *, edits=None, file_revision=None):
     source = exb._exb_path(file_path).resolve(strict=True)
     output = exb._output_path(output_path)
     if ':' in source.name or ':' in output.name:
@@ -317,16 +419,23 @@ def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
     if source.suffix.lower() != '.exb' or not space_name.strip() or any(ord(c) < 32 for c in space_name):
         raise ValueError('An existing EXB and an exact single-line space_name are required.')
     data = exb._read_bytes(source)
-    before, _ = native.sheet_copy(data)
+    revision = exb._revision(data)
+    if edits is not None and file_revision != revision:
+        raise ValueError('EXB file_revision changed. Read native_file again before previewing.')
+    before, _ = native.sheet_copy(data, bom=True) if edits is not None else native.sheet_copy(data)
     if before['state'] != 'sheet_read':
         return {**before, 'published': False}
-    changes, payload = _field_request(before, space_name, title_fields, frame_fields)
-    plan = {'source_path': str(source), 'source_revision': exb._revision(data), 'space_name': space_name,
+    if edits is not None:
+        changes, payload = _bom_request(before, space_name, edits)
+    else:
+        changes, payload = _field_request(before, space_name, title_fields, frame_fields)
+    plan = {'source_path': str(source), 'source_revision': revision, 'space_name': space_name,
             'output_path': str(output), 'changes': changes, 'input_scope': 'saved_file_only_not_unsaved_edits',
             'output_format': 'CAXA_CURRENT_EXB'}
     if not changes:
         return {'state': 'no_changes', 'published': False, **plan}
-    fingerprint = exb._revision(json.dumps([plan, title_fields, frame_fields], sort_keys=True).encode())
+    requested = [plan, edits] if edits is not None else [plan, title_fields, frame_fields]
+    fingerprint = exb._revision(json.dumps(requested, sort_keys=True).encode())
     if preview_id is None:
         return {'state': 'preview', 'published': False, 'preview_id': fingerprint, **plan}
     if preview_id != fingerprint:
@@ -340,6 +449,7 @@ def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
             raise ValueError('Original or output directory changed. No output published.')
 
     exb._publish(saved, output, unchanged)
-    return {**plan, 'state': 'fields_verified', 'published': True, 'reopened_by_crx': True,
+    return {**plan, 'state': 'bom_verified' if edits is not None else 'fields_verified',
+            'published': True, 'reopened_by_crx': True,
             'output_revision': exb._revision(saved), 'request_id': after.get('request_id'),
             'verification_scope': 'sheet_fields_scale_bom_and_callouts_not_paper_size_geometry_or_rendering'}

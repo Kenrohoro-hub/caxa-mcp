@@ -5,6 +5,8 @@
 #include "dbents.h"
 #include "dbsymtb.h"
 #include "dbPartNo.h"
+#include "CrxDbBomGlobals.h"
+#include "dbDataTable.h"
 #include <cwchar>
 #include <cmath>
 #include <iomanip>
@@ -187,15 +189,25 @@ void field_list(std::ostringstream& out, CRxDbPaperTableRecord& page, bool title
     out << ']';
 }
 
-void bom_table(std::ostringstream& out, CRxDbPaperTableRecord& page) {
+struct ReleaseBom {
+    CRxDbPaperTableRecord& page;
+    void operator()(CRxTableInfoObject* p) const { page.ReleaseTableInfoObject(p); }
+};
+std::unique_ptr<CRxTableInfoObject, ReleaseBom> open_bom(CRxDbPaperTableRecord& page) {
     CRxTableInfoObject* raw = nullptr;
     page.getBomInfo(&raw);
-    if (!raw) { out << "null"; return; }
-    auto release = [&](CRxTableInfoObject* p) { page.ReleaseTableInfoObject(p); };
-    std::unique_ptr<CRxTableInfoObject, decltype(release)> table(raw, release);
+    std::unique_ptr<CRxTableInfoObject, ReleaseBom> table(raw, ReleaseBom{page});
+    if (!table) return table;
     const int rows = table->getRowCount(), cols = table->getColCount();
     if (rows < 0 || cols < 0 || rows > 4096 || cols > 128 || rows * cols > 32768 || (rows && !cols))
         throw QueryError{"unsupported_bom_size"};
+    return table;
+}
+
+void bom_table(std::ostringstream& out, CRxDbPaperTableRecord& page) {
+    const auto table = open_bom(page);
+    if (!table) { out << "null"; return; }
+    const int rows = table->getRowCount(), cols = table->getColCount();
     out << "{\"headers\":[";
     for (int c = 0; c < cols; ++c) {
         CxCHAR* value = nullptr;
@@ -295,7 +307,7 @@ std::string read_sheet(const std::wstring& path) {
         if (!db) throw QueryError{"drawing_database_unavailable"};
         auto data = sheet_snapshot(db, document->fileName());
         if (!matches()) throw QueryError{"active_sheet_changed"};
-        return data;
+        return data + ",\"open_document_count\":" + std::to_string(manager->documentCount());
     } catch (const QueryError& error) {
         return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
     } catch (...) {
@@ -334,21 +346,67 @@ void apply_fields(CRxDbPaperTableRecord& page, bool title, const std::vector<Cha
     check(title ? page.setTitleInfo(fields.get()) : page.setFrameInfo(fields.get()), "set_sheet_fields");
 }
 
-void fill_page(CRxDbDatabase& db, const std::wstring& payload) {
+void apply_bom(CRxDbDatabase& db, CRxDbPaperTableRecord& page, std::wistringstream& input) {
+    const auto table = open_bom(page);
+    if (!table || !table->getRowCount()) throw QueryError{"missing_bom"};
+    const int rows = table->getRowCount(), cols = table->getColCount();
+    // Refuse tables whose displayed rows cannot be matched to the underlying data.
+    {
+        const auto id = GetCrxDbDataTable(&db);
+        if (id.isNull()) throw QueryError{"bom_data_unavailable"};
+        CRxDbDataTable* raw = nullptr;
+        check(crxdbOpenObject(raw, id, CRxDb::kForRead), "open_bom_data");
+        const std::unique_ptr<CRxDbDataTable, Close> data(raw);
+        const auto count = static_cast<SIZE_T>(rows);
+        if (!data || data->GetItemCount() != count || data->GetVisualItemCount() != count ||
+            data->GetFillinItemCount() != count) throw QueryError{"hidden_or_merged_bom_rows"};
+    }
+    auto column = [&](const std::wstring& header) {
+        int found = -1;
+        for (int c = 0; c < cols; ++c) {
+            CxCHAR* text = nullptr;
+            table->getBomHeaderAt(c, text);
+            if (!text || header != text) continue;
+            if (found != -1) throw QueryError{"ambiguous_bom_column"};
+            found = c;
+        }
+        if (found < 0) throw QueryError{"unknown_bom_column"};
+        return found;
+    };
+    std::set<std::pair<int, int>> seen;
+    std::wstring line;
+    while (std::getline(input, line)) {
+        std::wistringstream fields(line);
+        std::wstring ordinal, serialHeader, serial, header, oldValue, value;
+        if (!std::getline(fields, ordinal, L'\t') || !std::getline(fields, serialHeader, L'\t') ||
+            !std::getline(fields, serial, L'\t') || !std::getline(fields, header, L'\t') ||
+            !std::getline(fields, oldValue, L'\t') || !std::getline(fields, value) ||
+            serial.empty() || header.empty() || serialHeader.empty() || value.empty() ||
+            value.find(L'\t') != std::wstring::npos || seen.size() >= 16) throw QueryError{"invalid_bom_change"};
+        const int key = column(serialHeader), col = column(header);
+        int row = -1;
+        for (int r = 0; r < rows; ++r) {
+            CxCHAR* text = nullptr;
+            table->getBomItemAt(r, key, text);
+            if (!text || serial != text) continue;
+            if (row != -1) throw QueryError{"ambiguous_bom_serial"};
+            row = r;
+        }
+        if (key == col || row < 0 || ordinal != std::to_wstring(row + 1) || !seen.emplace(row, col).second)
+            throw QueryError{"invalid_bom_target"};
+        CxCHAR* old = nullptr;
+        table->getBomItemAt(row, col, old);
+        if (!old || oldValue != old) throw QueryError{"bom_old_value_mismatch"};
+        table->setBomItemAt(row, col, value.c_str());
+    }
+    if (seen.empty()) throw QueryError{"empty_change"};
+    check(page.setBomInfo(table.get()), "set_bom_info");
+}
+
+void fill_page(CRxDbDatabase& db, const std::wstring& payload, bool bom) {
     std::wistringstream input(payload);
     std::wstring name, line;
     if (!std::getline(input, name) || name.empty()) throw QueryError{"missing_paper"};
-    std::vector<Change> changes;
-    std::set<std::wstring> keys;
-    while (std::getline(input, line)) {
-        auto split = line.find(L'\t', 2);
-        if (line.size() < 5 || line[1] != L'\t' || (line[0] != L'T' && line[0] != L'F') ||
-            split == std::wstring::npos || split <= 2 || split+1 == line.size() ||
-            line.find(L'\t', split+1) != std::wstring::npos || changes.size() >= 16 ||
-            !keys.insert(line.substr(0,split)).second) throw QueryError{"invalid_field_change"};
-        changes.push_back({line[0] == L'T', line.substr(2,split-2), line.substr(split+1)});
-    }
-    if (changes.empty()) throw QueryError{"empty_change"};
     CRxDbPaperTable* raw = nullptr;
     check(db.getPaperTable(raw, CRxDb::kForRead), "open_fill_table");
     if (!raw) throw QueryError{"paper_table_unavailable"};
@@ -361,6 +419,18 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload) {
     check(papers->getAt(name.c_str(), record, CRxDb::kForRead), "open_fill_paper");
     if (!record) throw QueryError{"paper_record_unavailable"};
     const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
+    if (bom) return apply_bom(db, *page, input);
+    std::vector<Change> changes;
+    std::set<std::wstring> keys;
+    while (std::getline(input, line)) {
+        auto split = line.find(L'\t', 2);
+        if (line.size() < 5 || line[1] != L'\t' || (line[0] != L'T' && line[0] != L'F') ||
+            split == std::wstring::npos || split <= 2 || split+1 == line.size() ||
+            line.find(L'\t', split+1) != std::wstring::npos || changes.size() >= 16 ||
+            !keys.insert(line.substr(0,split)).second) throw QueryError{"invalid_field_change"};
+        changes.push_back({line[0] == L'T', line.substr(2,split-2), line.substr(split+1)});
+    }
+    if (changes.empty()) throw QueryError{"empty_change"};
     apply_fields(*page, true, changes);
     apply_fields(*page, false, changes);
 }
@@ -368,7 +438,7 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload) {
 
 // The client stages bytes under the request UUID. CRX cannot choose a user output path,
 // mutate the active document, or overwrite the source. Only the client can publish a new file.
-std::string sheet_copy(const std::string& key, const std::wstring& changes) {
+std::string sheet_copy(const std::string& key, const std::wstring& changes, bool bom) {
     try {
         auto manager = crxDocManager;
         if (!manager || !manager->isApplicationContext()) throw QueryError{"application_context_unavailable"};
@@ -389,7 +459,7 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes) {
             check(db.readDwgFile(path.c_str()), "read_staged_exb");
             if (changes.empty()) data = sheet_snapshot(&db, path.c_str());
             else {
-                fill_page(db, changes);
+                fill_page(db, changes, bom);
                 if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
                 check(db.saveAs(dest.c_str(), false, CRxDb::kEXB_CURRENT), "save_new_exb");
             }

@@ -32,7 +32,7 @@
 ## 🌟 核心特性 (Key Features)
 
 - **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
-- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段。支持[整批预览、填写和按图号另存](#批量填写和按图号另存)。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
+- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段、[修改明细表单元格](#修改原生明细表单元格)。支持[整批预览、填写和按图号另存](#批量填写和按图号另存)。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。改径仍在 CAXA 界面操作工作副本；标题栏和图框已有字段则可用 CRX 0.7 在独立数据库内修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
+> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。改径仍在 CAXA 界面操作工作副本；标题栏和图框可用 CRX 0.7 及以上版本填写，明细表已有单元格需 CRX 0.8；均在独立数据库中修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
 
 ```mermaid
 graph TD
@@ -84,6 +84,32 @@ graph TD
 - `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。
 - `caxa_read_bom(file_path, space_name, source, table_index, offset, limit, revision)`：按表返回表头、保留空格位的数据行及整表数量统计。第一页可省略页码参数；以相同参数、`revision` 和 `next_offset` 继续。表号与偏移从 0 开始，诊断中的行号从 1 开始。`quantity_total` 只有全部数量可解析、且未发现混合单位时才返回；材料空键代表未填写。不得跨表、跨单位或跨来源直接相加。
 - 离线数据是已存的显示缓存；`reader_complete`、`diagnostics` 和 `unresolved` 提示局限。CRX 按当前图页的原生数据表读数，可能包含显示层没有的列及内部序号格式。两者均不展开合并行、隐藏项和多级装配；不是已审核的采购清单。
+
+### 修改原生明细表单元格
+
+例如：“把这张已保存的装配图里，序号 3 的压片数量从 1 改为 3，材料从 Al 改为铝合金。列出改动，确认后另存新 EXB，不动原图。”
+
+1. 运行 CAXA 2027 x64，[加载 CRX 0.8](native/README.md)。`caxa_native_status` 应包含 `edit_bom_copy`。使用 `caxa_read_bom(file_path=..., source="native_file")` 读取**磁盘上最后保存的版本**，取 `space_name`、`file_revision`、`headers` 和 `rows.items`。`file_revision` 不是用于翻页的 `revision`。
+2. 调用 `caxa_update_bom` 预览。以下为官方 HM-00 样图示例，路径及版本号需换成实际值。`row` 是整张原生表中从 1 开始的行号（`rows.offset` 加本页从 1 开始的位置），不是显示序号。`serial`、`column`、`old` 必须与原生读数逐字一致，包括 `$` 前缀、空格、空字符串。数量也传字符串。
+
+```json
+{
+  "file_path": "<PROJECT_ROOT>/HM-00.exb",
+  "output_path": "<PROJECT_ROOT>/HM-00-明细修改.exb",
+  "space_name": "Paper1",
+  "file_revision": "<file_revision>",
+  "edits": [
+    {"row": 3, "serial": "3", "column": "数量", "old": "1", "new": "3"},
+    {"row": 3, "serial": "3", "column": "材料", "old": "Al", "new": "铝合金"}
+  ]
+}
+```
+
+3. 核对 `changes`，保持参数不变并加上 `preview_id` 再调用。`no_changes` 不生成副本；只有 `state="bom_verified"`、`published=true` 且 `reopened_by_crx=true` 才表示新文件已发布。成品使用宿主当前 EXB 格式，复读请用 `source="native_file"`；离线库可能不能识别图页。
+
+**限制：** 单图页，每次 1–16 格，原生请求正文最多 4000 个 UTF-8 字节。仅改可唯一识别的名称、材料、备注、数量。允许填入可读空格，不清空已有值，不改序号、代号、签批、计算列或行结构。数量的旧值须可解析，新值须为正十进制数；行内识别到已填或不可读的总计、总重、金额等列时拒改数量，不代算。重复序号、重复目标、旧值错、明显公式或关联表达式、底表与可见及可填写行数不一致均不发布。不会同步改动其他零件图，也不保证识别所有自定义公式或链接。
+
+**核验范围：** 原生重开后逐格比较整表，并核对标题栏、图框、页名、页数、比例、序号对象快照和扫描图元数；这不等于完整几何、序号链接或排版核验。
 
 ### 导出明细表到 Excel
 
@@ -117,7 +143,7 @@ graph TD
 
 ### 在不切换活动图的情况下填写副本
 
-运行 CAXA 2027 x64 并[加载 CRX 0.7](native/README.md)，源码环境需要 `.[exb]`。读取模式 `source="native_file"` 在独立数据库中打开磁盘副本，适用于新 EXB、离线库无法识别图页的文件。**只用文件最后一次保存的内容**，不是窗口中尚未保存的改动。若要处理窗口版本，请先确认已保存。程序不会替你保存当前文档。
+运行 CAXA 2027 x64 并[加载 CRX 0.7 或以上版本](native/README.md)，源码环境需要 `.[exb]`。读取模式 `source="native_file"` 在独立数据库中打开磁盘副本，适用于新 EXB、离线库无法识别图页的文件。**只用文件最后一次保存的内容**，不是窗口中尚未保存的改动。若要处理窗口版本，请先确认已保存。程序不会替你保存当前文档。
 
 例如告诉 Agent：**“读这张已保存的 EXB，把标题栏材料名称改成 Q235，图框不变。先列出新旧值，再另存到一个新文件，重开检查。”**
 
@@ -222,7 +248,7 @@ graph TD
 
 ## Windows x64 便携包
 
-已生成的 CRX 0.5 历史 ZIP 不含上述新工具；此处描述的报表与 CRX 0.7 能力属于源码开发版。
+已生成的 CRX 0.5 历史 ZIP 不含上述新工具；此处描述的报表、批量填写与 CRX 0.8 明细修改属于源码开发版。
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
 
@@ -304,6 +330,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_apply_hole_resize` | 按预览另存新的 DXF，读回核对孔径、孔心和其他圆 | `preview_id`、`output_path` |
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
+| `caxa_update_bom` | 预览修改明细表已有单元格，另存并核对整表 | `file_path`、`output_path`、`space_name`、`file_revision`、`edits`、`preview_id` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
 | `caxa_scan_titleblock_templates` | 按标题栏与图框字段分组、比对参照图、为各组准备导表参数 | `folder_path`、`reference_file`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
