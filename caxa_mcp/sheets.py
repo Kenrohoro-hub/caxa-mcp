@@ -272,6 +272,30 @@ def _check_saved(before, after, changes):
             raise ValueError(f'Unexpected {section} after EXB reopen. No output published.')
 
 
+def _field_request(before, space_name, title_fields, frame_fields):
+    if not space_name.strip() or any(ord(c) < 32 for c in space_name):
+        raise ValueError('An exact single-line space_name is required.')
+    if before.get('paper_count') != 1:
+        raise ValueError('Filling requires a single-page EXB. No output published.')
+    if before['space_name'] != space_name or before['callouts_truncated']:
+        raise ValueError('Wrong paper or incomplete part scan. No output published.')
+    changes = _changes(before, title_fields, frame_fields)
+    payload = '\n'.join([space_name] + ['\t'.join((c['section'][0].upper(), c['name'], c['new'])) for c in changes])
+    if len(payload.encode('utf-8')) > 4000:
+        raise ValueError('Too many field bytes for one CRX request (4000 UTF-8 bytes maximum).')
+    return changes, payload
+
+
+def _fill_verified(data, before, changes, payload):
+    after, saved = native.sheet_copy(data, payload)
+    if after['state'] != 'sheet_read':
+        return after, None
+    if not saved or saved == data:
+        raise ValueError('No changed EXB was saved. No output published.')
+    _check_saved(before, after, changes)
+    return after, saved
+
+
 def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
                            title_fields: dict[str, str] | None = None, frame_fields: dict[str, str] | None = None,
                            preview_id: str | None = None) -> dict:
@@ -292,30 +316,20 @@ def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
     before, _ = native.sheet_copy(data)
     if before['state'] != 'sheet_read':
         return {**before, 'published': False}
-    if before.get('paper_count') != 1:
-        raise ValueError('Filling requires a single-page EXB. No output published.')
-    if before['space_name'] != space_name or before['callouts_truncated']:
-        raise ValueError('Wrong paper or incomplete part scan. No output published.')
-    changes = _changes(before, title_fields, frame_fields)
+    changes, payload = _field_request(before, space_name, title_fields, frame_fields)
     plan = {'source_path': str(source), 'source_revision': exb._revision(data), 'space_name': space_name,
             'output_path': str(output), 'changes': changes, 'input_scope': 'saved_file_only_not_unsaved_edits',
             'output_format': 'CAXA_CURRENT_EXB'}
     if not changes:
         return {'state': 'no_changes', 'published': False, **plan}
-    payload = '\n'.join([space_name] + ['\t'.join((c['section'][0].upper(), c['name'], c['new'])) for c in changes])
-    if len(payload.encode('utf-8')) > 4000:
-        raise ValueError('Too many field bytes for one CRX request (4000 UTF-8 bytes maximum).')
     fingerprint = exb._revision(json.dumps([plan, title_fields, frame_fields], sort_keys=True).encode())
     if preview_id is None:
         return {'state': 'preview', 'published': False, 'preview_id': fingerprint, **plan}
     if preview_id != fingerprint:
         raise ValueError('EXB, output path or requested fields changed. Preview again. No output published.')
-    after, saved = native.sheet_copy(data, payload)
-    if after['state'] != 'sheet_read':
+    after, saved = _fill_verified(data, before, changes, payload)
+    if saved is None:
         return {**after, 'published': False}
-    if not saved or saved == data:
-        raise ValueError('No changed EXB was saved. No output published.')
-    _check_saved(before, after, changes)
 
     def unchanged():
         if exb._read_bytes(source) != data or output.parent.resolve(strict=True) != output.parent:

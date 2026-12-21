@@ -28,6 +28,7 @@ run-app.cmd --check
 | 读取标题栏、图框、序号并统计明细 | `caxa_inspect_drawing_info`、`caxa_read_bom` 默认读离线显示缓存；`source="native_file"` 用图板独立数据库读已保存文件，`source="native"` 读指定的活动图。 |
 | 导出明细表 Excel | `caxa_export_bom_excel` 另存新 `.xlsx`，保留原行并按材料、采购和单位分组。Excel 导出另需本机工作簿运行环境（不随 ZIP 分发），默认使用用户目录下 `.cache/codex-runtimes/codex-primary-runtime/dependencies/node`；也可指定 `CAXA_REPORT_NODE` 为带 `@oai/artifact-tool` 的运行环境 `bin/node.exe` 绝对路径。 |
 | 核对整套 EXB | `caxa_check_drawing_set` 按文件夹核对标题栏与明细代号，默认只查本层，不改图。可选 `recursive=true`；指定新 `.xlsx` 路径才会生成报告，需同上工作簿运行环境。 |
+| 批量填写并按图号另存 | 新版源码入口的 `caxa_batch_update_titleblocks` 先预览，确认后整批另存到新目录。只改名可离线；改字段须加载 CRX 0.7。[选择范围与示例](../README.md#批量填写和按图号另存)。历史 ZIP 不含此工具。 |
 | 填写单页 EXB 已有字段 | 用 `caxa_update_titleblock` 按准确字段名预览，传相同参数和 `preview_id` 才另存新文件。只基于已保存版本，不含未保存的窗口修改。必须返回 `fields_verified` 和 `published=true`，不代表全图几何已验收。 |
 | 在 EXB 中改孔、保存 | 本版 CRX 不改孔；现有流程是准备工作副本、在 CAXA 界面编辑保存、从磁盘核验。几何核验不自动修改标注。 |
 

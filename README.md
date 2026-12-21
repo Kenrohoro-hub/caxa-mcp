@@ -32,7 +32,7 @@
 ## 🌟 核心特性 (Key Features)
 
 - **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
-- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
+- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段。支持[整批预览、填写和按图号另存](#批量填写和按图号另存)。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
@@ -136,6 +136,32 @@ graph TD
 3. 如需填写图框已有属性，另传 `frame_fields`，例如 `{"登记":"A01"}`。仅支持单图页、精确字段名、非空单行文字、最多 16 处变更，常见签批字段不代填。仅更新文字，不替换模板、不改变实际比例。源图变化、同名字段歧义、已有输出、回执不确定或重读不符时不发布。
 4. 只有 `state="fields_verified"` 且 `published=true` 才表示成功。结果使用宿主当前 EXB 格式，旧版兼容性未验证。已检查保存后重读的标题栏、图框、图页、比例、明细表、序号快照及扫描数量，不等于全图几何、标注或视觉排版通过。原生表和离线显示层的空值与序号可能不同。
 
+### 批量填写和按图号另存
+
+例如：“把这批已保存的 EXB 的单位名称统一填成‘批量填写示例’，机体登记 A01、端盖登记 A02。按图号和图名另存。先列出改前、改后和文件名，等我确认。”
+
+调用 `caxa_batch_update_titleblocks`，把占位符换成绝对路径。输出目录须在输入目录之外，父目录已存在，**输出目录本身不能已存在**。先不传 `preview_id`：
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/待填写",
+  "output_folder": "<WORKSPACE_ROOT>/填写副本",
+  "title_fields": {"单位名称": "批量填写示例"},
+  "frame_fields": {"登记": "A01"},
+  "files": {
+    "RS250-1.exb": {},
+    "RS250-2.exb": {"frame_fields": {"登记": "A02"}}
+  },
+  "naming": "number_name"
+}
+```
+
+- **选图**：给出 `files` 时只处理列出的相对路径。`{}` 表示沿用公共值，逐图字段覆盖同名公共值。省略 `files` 才是目录内全部 EXB。默认只看本层；子目录用 `recursive=true` 和 `子目录/图纸.exb`。目录扫描上限与整套图纸核对相同，输出放在同一层。
+- **命名**：`number_name` 按填写后的标题栏生成 `RS250-1-机体.exb`，`number` 只用图号，`original` 保留原文件名。保留前导零；文件名里的换行标记和 Windows 非法字符替换为短横线，不改图内原文。要求的图号或图名缺失时不拿旧文件名补，不自动加序号避让重名。
+- **只改名**：省略所有填写字段，`source="auto"` 会读离线显示缓存；注意 `reader_complete` 不代表所有图元可读。新版 EXB 无法离线读取时，明确改用 `source="native_file"`。有填写要求时 `auto` 直接用 CRX 0.7；不允许用 `offline` 改字段。填写限制、格式及核验范围同单张副本。
+- **审核**：逐张核对 `drawings` 里的 `file`、`changes`（`old` / `new`）、`output_name`、`action` 和 `issues`。`batch_blocked` 不发放确认号，需先处理问题或明确缩小范围。`preview` 不产生交付文件。确认后用**相同参数**加返回的 `preview_id` 再调用；换图、换输出、改字段或文件内容变化都须重做预览。
+- **交付**：`fill_copy` 用 CRX 保存并重开；`byte_copy` 表示没有实际字段变化，原样复制，不转换 EXB 版本。逐份核对暂存文件和源图后，才在 Windows 一次性发布整个新目录。仅 `state="batch_verified"` 且 `published=true` 算成功。接收不确定回执时按 `request_id` 查询，不要重发。若有 `cleanup_pending` 或 `staging_cleanup_pending`，它们指向待核实的临时目录，不是交付结果。
+
 ## Windows x64 便携包
 
 已生成的 CRX 0.5 历史 ZIP 不含上述新工具；此处描述的报表与 CRX 0.7 能力属于源码开发版。
@@ -222,6 +248,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
 | `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
+| `caxa_batch_update_titleblocks` | 预览、逐图填写并按图号或原名发布整批 EXB 副本 | `folder_path`、`output_folder`、`files`、`title_fields`、`frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |
 | `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
 | `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |
@@ -239,7 +266,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 本地开发版连接
 
-用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 27 项工具；不必为 CRX 另配一个 MCP 服务。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 28 项工具；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`

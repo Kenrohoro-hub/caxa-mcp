@@ -1,0 +1,211 @@
+"""Preview a saved EXB set, then publish a new directory of verified copies."""
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Any, Literal
+
+from . import drawing_set, exb_workflow as exb, native, sheets
+
+_INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])', re.I)
+
+
+def _validate_name(name):
+    if (not name or name != name.rstrip(' .') or _INVALID.search(name)
+            or _DEVICE.fullmatch(name.partition('.')[0].rstrip()) or len(name.encode('utf-16-le')) > 510):
+        raise ValueError(f'Invalid or reserved Windows name: {name!r}')
+
+
+def _filename(original, title, ambiguous, naming):
+    if naming == 'original':
+        name = original
+    else:
+        if ambiguous:
+            raise ValueError('Ambiguous title fields. Check the template before naming.')
+        parts = []
+        for key in (['number', 'name'] if naming == 'number_name' else ['number']):
+            text = re.sub(r'\\[pP]', '-', title.get(key, ''))
+            part = _INVALID.sub('-', text).strip(' .')
+            if not part.strip(' -'):
+                raise ValueError(f'Missing title {key}. No filename fallback.')
+            parts.append(part)
+        name = '-'.join(parts) + '.exb'
+    _validate_name(name)
+    return name
+
+
+def _selection(root, recursive, files):
+    paths = {p.relative_to(root).as_posix(): p for p in drawing_set._inventory(root, recursive)}
+    if files is None:
+        return {name: (p, {}) for name, p in paths.items()}
+    selected = {}
+    for key, patch in files.items():
+        name = key.replace('\\', '/')
+        if name not in paths or name in selected:
+            raise ValueError(f'Select each exact relative EXB path once: {key!r}')
+        if set(patch) - {'title_fields', 'frame_fields'}:
+            raise ValueError('Each file accepts only title_fields and frame_fields.')
+        selected[name] = (paths[name], patch)
+    if not selected:
+        raise ValueError('Select at least one EXB file.')
+    return dict(sorted(selected.items()))
+
+
+def _read_unchanged(path, revision):
+    if path.resolve(strict=True) != path:
+        raise ValueError(f'Redirected source: {path.name}')
+    data = exb._read_bytes(path)
+    if exb._revision(data) != revision:
+        raise ValueError(f'Source changed: {path.name}. Preview again.')
+    return data
+
+
+def _publish_set(output, rows, jobs, unchanged):
+    # Windows directory rename refuses even an empty destination created during verification.
+    if os.name != 'nt':
+        raise ValueError('Batch publication requires Windows non-replacing directory rename.')
+    stage = Path(tempfile.mkdtemp(prefix='.caxa-batch-', dir=output.parent))
+    created = {}
+    failure = {'state': 'batch_failed', 'published': False}
+    try:
+        for row in rows:
+            failure['file'] = row['file']
+            path, before, payload = jobs[row['file']]
+            data = _read_unchanged(path, row['source_revision'])
+            if row['changes']:
+                receipt, data = sheets._fill_verified(data, before, row['changes'], payload)
+                if data is None:
+                    failure.update(receipt)
+                    return failure
+                row.update(reopened_by_crx=True, request_id=receipt.get('request_id'))
+            if stage.resolve(strict=True) != stage:
+                raise ValueError('Redirected staging directory.')
+            target = stage / row['output_name']
+            with target.open('xb') as stream:
+                created[target] = os.fstat(stream.fileno())
+                stream.write(data)
+            row['output_revision'] = exb._revision(data)
+        failure.pop('file')
+        unchanged()
+        if stage.resolve(strict=True) != stage or set(stage.iterdir()) != created.keys():
+            raise ValueError('Unexpected staging directory contents.')
+        for row in rows:
+            target = stage / row['output_name']
+            if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
+                    or exb._revision(exb._read_bytes(target)) != row['output_revision']):
+                raise ValueError(f'Staged copy changed: {target.name}')
+        stage.rename(output)
+        stage = None
+        return None
+    except (ValueError, OSError) as exc:
+        failure['reason'] = str(exc)
+        return failure
+    finally:
+        # Do not recursively delete unexpected files, or follow a replaced folder.
+        if stage is not None:
+            try:
+                if stage.resolve(strict=True) != stage:
+                    raise OSError('Redirected staging directory')
+                for path, original in created.items():
+                    if path.exists() and os.path.samestat(original, path.lstat()):
+                        path.unlink()
+                stage.rmdir()
+            except OSError:
+                failure['staging_cleanup_pending'] = str(stage)
+
+
+def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
+                                  title_fields: dict[str, str] | None = None,
+                                  frame_fields: dict[str, str] | None = None,
+                                  files: dict[str, dict[str, dict[str, str]]] | None = None,
+                                  naming: Literal['number_name', 'number', 'original'] = 'number_name',
+                                  recursive: bool = False, source: Literal['auto', 'offline', 'native_file'] = 'auto',
+                                  preview_id: str | None = None) -> dict[str, Any]:
+    """Preview a saved EXB set. Only repeat identical arguments with preview_id after reviewing every row.
+
+    Use absolute paths and a NEW sibling or separate output folder. Default: all EXBs in one folder.
+    files, if given, selects ONLY exact relative paths, e.g. {"A.exb":{},"B.exb":{"title_fields":{"图号":"002"}}}.
+    Per-file title_fields/frame_fields override common fields. Default naming is number-name from the final title.
+    auto reads offline for naming only; any field request needs CAXA 2027 + CRX 0.7. No unsaved UI edits,
+    sign-off, template replacement, overwrite or partial publication. Unchanged files keep their original bytes.
+    """
+    if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
+        raise ValueError('Unsupported naming or source mode.')
+    root, output = Path(folder_path).expanduser(), Path(output_folder).expanduser()
+    if not root.is_absolute() or not output.is_absolute():
+        raise ValueError('Use absolute input and output folders.')
+    root = root.resolve(strict=True)
+    _validate_name(output.name)
+    output = output.parent.resolve(strict=True) / output.name
+    if (root == root.parent or not root.is_dir() or not output.parent.is_dir() or output.is_relative_to(root)):
+        raise ValueError('Use a project folder and a new output folder outside the input tree.')
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f'Choose a new output folder: {output}')
+    selected = _selection(root, recursive, files)
+    edit = bool(title_fields or frame_fields or any(any(p.values()) for _, p in selected.values()))
+    if edit and source == 'offline':
+        raise ValueError('Changing EXB fields requires native_file, not offline.')
+    mode = ('native_file' if edit else 'offline') if source == 'auto' else source
+    rows, jobs, names = [], {}, defaultdict(list)
+    for name, (path, patch) in selected.items():
+        row = {'file': name, 'changes': [], 'issues': []}
+        rows.append(row)
+        try:
+            if mode == 'offline':
+                before = sheets._snapshot(str(path), None, mode)
+                row.update(source_revision=before['revision'], reader_complete=before['reader_complete'])
+                title, ambiguous = drawing_set._title(before)
+                payload = None
+            else:
+                data = exb._read_bytes(path)
+                before, _ = native.sheet_copy(data)
+                if before['state'] != 'sheet_read':
+                    return {**before, 'file': name, 'phase': 'inspect', 'published': False, 'scan_complete': False}
+                row['source_revision'] = exb._revision(data)
+                changes, payload = sheets._field_request(before, before['space_name'],
+                    {**(title_fields or {}), **patch.get('title_fields', {})},
+                    {**(frame_fields or {}), **patch.get('frame_fields', {})})
+                row['changes'] = changes
+                updates = {c['name']: c['new'] for c in changes if c['section'] == 'title'}
+                fields = [{**f, 'value': updates.get(f['name'], f['value'])} for f in before['title'] or []]
+                title, ambiguous = drawing_set._title({'title': [{'fields': fields}]})
+            row.update(space_name=before['space_name'], title=title,
+                       action='fill_copy' if row['changes'] else 'byte_copy')
+            row['output_name'] = _filename(path.name, title, ambiguous, naming)
+            names[row['output_name'].casefold()].append(row)
+            jobs[name] = (path, before if row['changes'] else None, payload)
+        except (OSError, ValueError) as exc:
+            row['issues'].append(str(exc)[:400])
+    for group in names.values():
+        if len(group) > 1:
+            for row in group:
+                row['issues'].append('Duplicate output filename in this batch.')
+    plan = {'folder_path': str(root), 'output_folder': str(output), 'recursive': recursive, 'source': mode,
+            'naming': naming, 'file_count': len(rows), 'drawings': rows, 'scan_complete': True,
+            'input_scope': 'saved_file_only_not_unsaved_edits', 'published': False}
+    blocked = sum(bool(row['issues']) for row in rows)
+    if blocked:
+        return {**plan, 'state': 'batch_blocked', 'blocked_count': blocked}
+
+    def unchanged():
+        if (root.resolve(strict=True) != root or output.parent.resolve(strict=True) != output.parent
+                or _selection(root, recursive, files).keys() != selected.keys()):
+            raise ValueError('Drawing set or output parent changed. Preview again.')
+        for row in rows:
+            _read_unchanged(jobs[row['file']][0], row['source_revision'])
+
+    key = exb._revision(json.dumps([plan, source, title_fields, frame_fields, files], sort_keys=True).encode())
+    if preview_id is None:
+        unchanged()
+        return {**plan, 'state': 'preview', 'preview_id': key}
+    if preview_id != key:
+        raise ValueError('Drawing set, output or requested fields changed. Preview again. No output published.')
+    failure = _publish_set(output, rows, jobs, unchanged)
+    if failure:
+        return {**failure, 'phase': 'publish', 'published': False}
+    return {**plan, 'state': 'batch_verified', 'published': True,
+            'filled_count': sum(bool(row['changes']) for row in rows),
+            'verification_scope': 'unchanged_bytes_or_reopened_sheet_fields_scale_bom_and_callouts_not_geometry_or_rendering'}
