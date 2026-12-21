@@ -246,7 +246,9 @@ def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source 
 
 def _writable_field(name):
     return (bool(name and name.strip()) and not any(ord(c) < 32 for c in name)
-            and not re.search(r'签|批|审|校对|校核|标准化|盖章|(?<![a-z])sign|approv|check|review', name, re.I))
+            and not re.search(r'(?<![a-z])sign', name, re.I)
+            and not re.search(r'签|批|审|校对|校核|标准化|盖章|signature|approv|check|review',
+                              ''.join(name.split()), re.I))
 
 
 def _changes(sheet, title, frame):

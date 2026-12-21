@@ -194,31 +194,46 @@ def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
     return receipt
 
 
-def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False) -> tuple[dict, bytes | None]:
+def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False,
+               design: str | None = None, template: bytes | None = None) -> tuple[dict, bytes | None]:
     """Use a detached database. No user file path crosses this operation's pipe boundary."""
     status = caxa_native_status()
     if status['state'] != 'ready':
         return {**status, 'execution': 'not_started'}, None
     write_op = 'edit_bom_copy' if bom else 'fill_copy'
     op = 'inspect_copy' if fields is None else write_op
+    if design is not None:
+        if design not in ('inspect_design_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy') or bom:
+            raise ValueError('Unsupported design operation.')
+        if (fields is None) != (design == 'inspect_design_copy'):
+            raise ValueError('Unexpected design payload.')
+        op = design
+    if (template is not None) != (op == 'replace_frame_copy'):
+        raise ValueError('Only frame replacement accepts a template.')
     capabilities = status.get('capabilities', [])
     if op not in capabilities or (bom and write_op not in capabilities):
         return {'state': 'not_started', 'reason': 'plugin_update_required'}, None
     key = uuid4().hex
     folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
     staged = folder / 'input.exb'
+    frame = folder / 'template.cfm'
     result = folder / 'saved' / 'result.exb'
     folder.mkdir()
     reply = None
     try:
         with staged.open('xb') as stream:
             stream.write(data)
+        if template is not None:
+            with frame.open('xb') as stream:
+                stream.write(template)
         reply = _submit({**status, 'state': 'host_found'}, key, op, fields=fields)
         if reply['state'] != 'sheet_read':
             return reply, None
         expected = staged if fields is None else result
         if (not _same_path(reply.pop('document_path', None), expected) or expected.stat().st_nlink != 1
                 or staged.resolve(strict=True) != staged or staged.stat().st_nlink != 1
+                or (template is not None and (frame.resolve(strict=True) != frame or frame.stat().st_nlink != 1
+                                               or frame.read_bytes() != template))
                 or exb_workflow._read_bytes(staged) != data):
             raise ValueError('Unexpected or changed CRX working copy. No output published.')
         return reply, exb_workflow._read_bytes(result) if fields is not None else None
@@ -230,6 +245,8 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False) -> 
             if result.parent.is_dir():
                 result.unlink(missing_ok=True)
                 result.parent.rmdir()
+            if template is not None:
+                frame.unlink(missing_ok=True)
             staged.unlink(missing_ok=True)
             folder.rmdir()
         except OSError:

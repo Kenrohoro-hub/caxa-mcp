@@ -32,7 +32,7 @@
 ## 🌟 核心特性 (Key Features)
 
 - **保留原 11 个工具，开发版另有 4 个离线 DXF 工具**：生成四孔法兰图、查图、预览改径和另存副本。不打开 CAXA 也可以执行这四项操作。
-- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段、[修改明细表单元格](#修改原生明细表单元格)。支持[整批预览、填写和按图号另存](#批量填写和按图号另存)。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
+- **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段、[修改明细表单元格](#修改原生明细表单元格)。开发版还支持[Excel 联动明细和零件图](#用一张-excel-联动明细表和零件图)、[明细增删排序、换图框和独立圆改径](#原生明细行图框模板与圆径)，以及[整批预览、填写和按图号另存](#批量填写和按图号另存)。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
   - 国标标准图框与标题栏符合 **GB/T 10609.1**（180mm × 56mm 标准签字栏与分区）；
@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。改径仍在 CAXA 界面操作工作副本；标题栏和图框可用 CRX 0.7 及以上版本填写，明细表已有单元格需 CRX 0.8；均在独立数据库中修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
+> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。CRX 0.7 起可填写标题栏和图框，0.8 起可修改明细表单元格，0.9 起支持明细行操作、换图框和独立圆改径。原生写入需要图板运行，但不用激活目标文档；在独立数据库中修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
 
 ```mermaid
 graph TD
@@ -85,11 +85,31 @@ graph TD
 - `caxa_read_bom(file_path, space_name, source, table_index, offset, limit, revision)`：按表返回表头、保留空格位的数据行及整表数量统计。第一页可省略页码参数；以相同参数、`revision` 和 `next_offset` 继续。表号与偏移从 0 开始，诊断中的行号从 1 开始。`quantity_total` 只有全部数量可解析、且未发现混合单位时才返回；材料空键代表未填写。不得跨表、跨单位或跨来源直接相加。
 - 离线数据是已存的显示缓存；`reader_complete`、`diagnostics` 和 `unresolved` 提示局限。CRX 按当前图页的原生数据表读数，可能包含显示层没有的列及内部序号格式。两者均不展开合并行、隐藏项和多级装配；不是已审核的采购清单。
 
+### 原生明细行、图框模板与圆径
+
+例如对 Agent 说：“读取这张装配图，按我给的序号顺序排明细，保留原引线和序号；先给出前后对比，确认后另存，不改原图。”
+
+**适用条件：** 已保存的单页 `.exb`，本地开发版含 `.[exb]` 依赖，CAXA 2027 x64 正在运行并[加载 CRX 0.9](native/README.md)。无需切换活动图，不读取窗口中尚未保存的修改。旧版工作副本流程仍可单独使用。
+
+1. 用 `caxa_inspect_native_design(file_path, include_links=true)` 读取装配图，返回 `space_name`、`file_revision`、原生表头 `headers`、可见表头 `visible_headers`、明细行和序号引线。**只查圆或图框时省略 `include_links`**，不要求图中有明细表。`circles`、`rows`、`links` 分别分页，取对应 `next_offset`，后续带原 `file_revision`，`limit` 为 1–200。
+2. 下表每个编辑工具都要传 `file_path`、`space_name`、`file_revision`、新文件 `output_path` 和对应参数。`preview` 只提供拟改内容 `change`，不创建成品。换框预览需在临时数据库试装；查关联和改行会生成临时兼容副本核对显示内容。
+3. 确认后用**相同参数**加 `preview_id` 再调用。换图、换模板、换路径或改要求都要重做预览。只有 `state="design_verified"` 且 `published=true` 才算交付。结果为当前版 EXB，不覆盖文件。要接着修改，先重新读取上一份成品；收到不确定回执时按原 `request_id` 查询，不重发。
+
+| 操作 | 工具及参数示例 | 限制与检查 |
+| --- | --- | --- |
+| 增行 | `caxa_edit_bom_rows`：`action="insert"`，`insert_at=2`，`values={"序号":"9","代号":"HM-9","名称":"试制件","数量":"1","材料":"Q235"}` | 位置从 1 开始。按原表头传文本，序号唯一且保留原有 `$` 前缀习惯。必填序号、名称和正数量，成对重量列可给单重，自动计算总重。不会自动画新引线。 |
+| 排序 | `caxa_edit_bom_rows`：`action="sort"`，`serial_order=["2","1","3","4","5","6","7","8"]` | 提供**全部**原始序号，每项一次；整行和原生行标识一起移动，图上编号不变，不重新编号。 |
+| 删行 | `caxa_edit_bom_rows`：`action="delete"`，`delete_serial="9"`，`plain_2d=true` | 仅在确认是普通二维明细表后使用。通过重建表保留其他行标识，会丢弃合并及三维导入记录。不得用于关联三维数据。拒绝有引线的行、最后一行、隐藏或合并行。 |
+| 换图框 | `caxa_replace_frame_template`：`template_path` 为同幅面同方向空白 `.cfm` 绝对路径（不超过 8 MiB） | 比较图框定义中直接直线的外接范围与指纹，不凭界面图幅值判断。保留同名非空值，字段重名、已有签批值、缺失需保留的字段、引入新文字或范围变化时停止。空字段可能随模板改变，预览对照 `old_fields` 与 `new_fields`。不替换标题栏。 |
+| 改独立圆径 | `caxa_resize_native_circles`：`edits=[{"index":1,"center":[10,20,0],"old_diameter":8,"new_diameter":9}]` | 每次 1–16 个。使用本次读取的 1 起始编号、完整三维圆心和原直径，按图中单位，不四舍五入。不改块内圆、锁定、冻结或关闭图层。**不会同步修订尺寸文字、技术要求或约束**，应单独复核。 |
+
+改行要求一张可核对的非空表，原生数据、显示单元格、可见列顺序、行标识、序号文字和引线关联必须吻合。不能解析时停止，不以“没读到”代替“没有关联”。原生快照、请求大小仍有上限（正文 4000 个 UTF-8 字节）。各操作会重读图页、比例、标题栏、图框、明细、序号、独立圆和图框直线，不等于已验证所有实体或排版。
+
 ### 修改原生明细表单元格
 
 例如：“把这张已保存的装配图里，序号 3 的压片数量从 1 改为 3，材料从 Al 改为铝合金。列出改动，确认后另存新 EXB，不动原图。”
 
-1. 运行 CAXA 2027 x64，[加载 CRX 0.8](native/README.md)。`caxa_native_status` 应包含 `edit_bom_copy`。使用 `caxa_read_bom(file_path=..., source="native_file")` 读取**磁盘上最后保存的版本**，取 `space_name`、`file_revision`、`headers` 和 `rows.items`。`file_revision` 不是用于翻页的 `revision`。
+1. 运行 CAXA 2027 x64，[加载 CRX 0.8 或以上版本](native/README.md)。`caxa_native_status` 应包含 `edit_bom_copy`。使用 `caxa_read_bom(file_path=..., source="native_file")` 读取**磁盘上最后保存的版本**，取 `space_name`、`file_revision`、`headers` 和 `rows.items`。`file_revision` 不是用于翻页的 `revision`。
 2. 调用 `caxa_update_bom` 预览。以下为官方 HM-00 样图示例，路径及版本号需换成实际值。`row` 是整张原生表中从 1 开始的行号（`rows.offset` 加本页从 1 开始的位置），不是显示序号。`serial`、`column`、`old` 必须与原生读数逐字一致，包括 `$` 前缀、空格、空字符串。数量也传字符串。
 
 ```json
@@ -258,7 +278,7 @@ graph TD
 
 ## Windows x64 便携包
 
-已生成的 CRX 0.5 历史 ZIP 不含上述新工具；此处描述的报表、批量填写与 CRX 0.8 明细修改属于源码开发版。
+已生成的 CRX 0.5 历史 ZIP 不含上述新工具。需要报表、批量填写、Excel 联动或 CRX 0.9 原生编辑时，请使用[本地开发版](#本地开发版连接)。
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
 
@@ -350,6 +370,10 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 预览、逐图填写并按图号或原名发布整批 EXB 副本 | `folder_path`、`output_folder`、`files`、`title_fields`、`frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |
+| `caxa_inspect_native_design` | 读取磁盘 EXB 的直接圆、图框线范围、数据行及可选序号关联 | `file_path`、`include_links`、`file_revision`、`offset`、`limit` |
+| `caxa_edit_bom_rows` | 单页二维表增行、排序、删除无引线行 | [通用参数](#原生明细行图框模板与圆径)、`action`、`insert_at`、`values`、`serial_order`、`delete_serial`、`plain_2d` |
+| `caxa_replace_frame_template` | 试装同幅面模板并另存 | [通用参数](#原生明细行图框模板与圆径)、`template_path` |
+| `caxa_resize_native_circles` | 直接修改独立圆直径并另存 | [通用参数](#原生明细行图框模板与圆径)、`edits` |
 | `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
 | `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |
 | `caxa_save_exb_working_copy` | 确认活动图为工作副本后请求窗口保存；不代表保存成功 | `edit_id` |
@@ -390,7 +414,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 uv pip install --python .\.venv\Scripts\python.exe -e '.[exb]'
 ```
 
-本节的离线读取与磁盘核验不需要打开 CAXA。实际改径和保存仍依赖可操作的 CAXA 桌面。建议先用一张测试图：一组四个 Ø10 的独立圆、一个同为 Ø10 的干扰圆，再放一条写着 `4×Ø10` 的文字。各数值按图纸自身单位解释，不自动认定为毫米。
+**下表是旧版手动工作副本流程。** 如需 Agent 直接改圆，请用 [CRX 0.9 原生改径](#原生明细行图框模板与圆径)。下表的离线读取与磁盘核验不需要打开 CAXA，手动改径和保存需要可操作的 CAXA 桌面。建议先用一张测试图：一组四个 Ø10 的独立圆、一个同为 Ø10 的干扰圆，再放一条写着 `4×Ø10` 的文字。各数值按图纸自身单位解释，不自动认定为毫米。
 
 | 步骤 | 操作 |
 | --- | --- |
@@ -443,7 +467,7 @@ AI 将自动调用 `caxa_draw_parametric_part` 工具，2 秒内即可在您的 
 python -m unittest discover -s tests -v
 ```
 
-测试通过真实 MCP 连接生成、查询和修改临时 DXF；EXB 测试覆盖同位干扰圆、支持范围、误保存、读回时源图变更、结果不覆盖及窗口回执与磁盘核验分离。实际 CAXA 改孔及重开需在可用桌面上单独验收。
+测试通过真实 MCP 连接生成、查询和修改临时 DXF；EXB 测试覆盖同位干扰圆、支持范围、误保存、读回时源图变更、结果不覆盖及窗口回执与磁盘核验分离。自动化测试不代替图板实测，参见[原生验收记录](native/README.md#当前进度与验收)。
 
 ---
 

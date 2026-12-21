@@ -132,7 +132,7 @@ def _diff(records, stamp, tabs, docs, sync):
         row = edited[key]
         if old[11]:
             for j in (5, 6):
-                references[old[11], j].add(row[j].strip())
+                references[old[11], j].add(row[j])
         for j, previous in enumerate(old):
             value = row[j]
             if previous == value:

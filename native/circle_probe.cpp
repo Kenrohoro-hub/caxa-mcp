@@ -5,9 +5,11 @@
 #include "dbents.h"
 #include "dbsymtb.h"
 #include "dbPartNo.h"
+#include "dbmtext.h"
 #include "CrxDbBomGlobals.h"
 #include "dbDataTable.h"
 #include <cwchar>
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <locale>
@@ -259,7 +261,9 @@ void callouts(std::ostringstream& out, CRxDbBlockTableRecord& space) {
     out << "],\"scanned_entities\":" << scanned << ",\"callouts_truncated\":" << (it->done() ? "false" : "true");
 }
 
-std::string sheet_snapshot(CRxDbDatabase* db, const wchar_t* filename) {
+#include "design.inc"
+
+std::string sheet_snapshot(CRxDbDatabase* db, const wchar_t* filename, bool design = false) {
     auto id = db->currentSpaceId();
     CRxDbBlockTableRecord* block = nullptr;
     check(crxdbOpenObject(block, id, CRxDb::kForRead), "open_sheet_space");
@@ -287,6 +291,7 @@ std::string sheet_snapshot(CRxDbDatabase* db, const wchar_t* filename) {
     out << ",\"frame\":"; field_list(out, *page, false);
     out << ",\"bom\":"; bom_table(out, *page);
     out << ",\"callouts\":"; callouts(out, *space);
+    if (design) design_snapshot(out, *db, *space);
     check_size(out);
     if (!(db->currentSpaceId() == id)) throw QueryError{"active_sheet_changed"};
     return out.str();
@@ -403,7 +408,7 @@ void apply_bom(CRxDbDatabase& db, CRxDbPaperTableRecord& page, std::wistringstre
     check(page.setBomInfo(table.get()), "set_bom_info");
 }
 
-void fill_page(CRxDbDatabase& db, const std::wstring& payload, bool bom) {
+void fill_page(CRxDbDatabase& db, const std::wstring& payload, const std::string& op, const std::wstring& dir) {
     std::wistringstream input(payload);
     std::wstring name, line;
     if (!std::getline(input, name) || name.empty()) throw QueryError{"missing_paper"};
@@ -416,10 +421,22 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload, bool bom) {
     check(papers->getAt(name.c_str(), id), "lookup_fill_paper");
     if (id.isNull() || !(id == papers->CurrentPaperId())) throw QueryError{"drawing_space_mismatch"};
     CRxDbPaperTableRecord* record = nullptr;
-    check(papers->getAt(name.c_str(), record, CRxDb::kForRead), "open_fill_paper");
+    check(papers->getAt(name.c_str(), record, op == "replace_frame_copy" ? CRxDb::kForWrite : CRxDb::kForRead), "open_fill_paper");
     if (!record) throw QueryError{"paper_record_unavailable"};
     const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
-    if (bom) return apply_bom(db, *page, input);
+    if (op == "edit_bom_copy") return apply_bom(db, *page, input);
+    if (op == "resize_circles_copy") return resize_circles(db, input);
+    if (op == "audit_links_copy" && name == payload) return;
+    if (op == "edit_rows_copy") { edit_rows(db, *page, input); return refresh_bom(*page); }
+    if (op == "replace_frame_copy") {
+        const auto path = dir + L"\\template.cfm";
+        const auto attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+            FILE_ATTRIBUTE_DEVICE)) || name != payload) throw QueryError{"invalid_frame_input"};
+        check(page->setFrameByFile(path.c_str()), "set_frame_by_file");
+        return;
+    }
+    if (op != "fill_copy") throw QueryError{"unsupported_copy_operation"};
     std::vector<Change> changes;
     std::set<std::wstring> keys;
     while (std::getline(input, line)) {
@@ -438,7 +455,8 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload, bool bom) {
 
 // The client stages bytes under the request UUID. CRX cannot choose a user output path,
 // mutate the active document, or overwrite the source. Only the client can publish a new file.
-std::string sheet_copy(const std::string& key, const std::wstring& changes, bool bom) {
+std::string sheet_copy(const std::string& key, const std::wstring& changes, const std::string& op) {
+    const bool design = op == "inspect_design_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy";
     try {
         auto manager = crxDocManager;
         if (!manager || !manager->isApplicationContext()) throw QueryError{"application_context_unavailable"};
@@ -457,17 +475,17 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, bool
         {
             CRxDbDatabase db(false, true);
             check(db.readDwgFile(path.c_str()), "read_staged_exb");
-            if (changes.empty()) data = sheet_snapshot(&db, path.c_str());
+            if (changes.empty()) data = sheet_snapshot(&db, path.c_str(), design);
             else {
-                fill_page(db, changes, bom);
+                fill_page(db, changes, op, dir);
                 if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
-                check(db.saveAs(dest.c_str(), false, CRxDb::kEXB_CURRENT), "save_new_exb");
+                check(db.saveAs(dest.c_str(), false, op == "audit_links_copy" ? CRxDb::kEXB_VER_2007 : CRxDb::kEXB_CURRENT), "save_new_exb");
             }
         }
         if (!changes.empty()) {
             CRxDbDatabase reopened(false, true);
             check(reopened.readDwgFile(dest.c_str()), "reopen_new_exb");
-            data = sheet_snapshot(&reopened, dest.c_str());
+            data = sheet_snapshot(&reopened, dest.c_str(), design);
         }
         if (manager->mdiActiveDocument() != active) throw QueryError{"active_document_changed"};
         return data;

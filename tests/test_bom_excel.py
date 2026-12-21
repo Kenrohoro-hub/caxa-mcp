@@ -117,6 +117,19 @@ class BomWorkbookTests(BatchFixture):
             self.read()
         self.assertFalse(self.writes)
 
+    def test_linked_drawings_do_not_silently_collapse_whitespace_differences(self):
+        docs, _, records, stamp, *_ = excel._scan(self.root, False, None)
+        old, allowed, part = records['A.exb', '1']
+        other = old.copy()
+        other[0] = 'C.exb'
+        records['C.exb', '1'] = other, allowed, part
+        tabs = {t['name']: t['data'] for t in self.tabs}
+        tabs[excel._BASE].append(other + [stamp])
+        tabs[excel._EDIT].append(other + [''])
+        self.row[5] += ' '
+        with self.assertRaisesRegex(ValueError, 'conflicting references'):
+            excel._diff(records, stamp, tabs, docs, True)
+
     def test_real_workbook_reopens_with_literal_serial_and_total_formula(self):
         try:
             reports._node()
