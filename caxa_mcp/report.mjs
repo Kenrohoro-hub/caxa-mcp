@@ -21,6 +21,9 @@ function records(name, headers, rows, index) {
   const sheet = book.worksheets.add(name);
   const data = [headers, ...rows];
   const grid = sheet.getRangeByIndexes(0, 0, data.length, headers.length);
+  if (data.some(row => row.some(v => typeof v==='string' && v.length > 32767))) {
+    throw Error(`Text exceeds Excel cell limit in ${name}.`);
+  }
   grid.values = data.map(row => row.map(text));
   grid.format = { font:{ size:10, color:'#183747' }, wrapText:true, verticalAlignment:'center', rowHeight:21 };
   // Avoid Excel table renaming duplicated or blank source headings.
@@ -34,6 +37,9 @@ function records(name, headers, rows, index) {
   const widths = headers.map((h,i) => {
     const w = Math.min(54, Math.max(12, width(h)+7, ...rows.map(r => width(r[i])+4)));
     grid.getColumn(i).format.columnWidth = w;
+    if (['原行','序号','编号','表序号','材料组','采购组','明细表数','采购判定','数量'].includes(h)) {
+      grid.getColumn(i).format.horizontalAlignment='center';
+    }
     return w;
   });
   for (let i=0; i<data.length; i++) {
@@ -74,7 +80,7 @@ function bom(report) {
   else totalCell.values=[['不合计']];
   totalCell.setNumberFormat(numberFormat);
   totalCell.format.horizontalAlignment='right';
-  line('D6:G6','采购仅按明确标注分类。分组对应导出时的明细，修改图纸后请重新导出。');
+  line('D6:G6','  采购仅按明确标注分类。分组对应导出时的明细，修改图纸后请重新导出。');
   sheet.getRange('B6:C6').format.fill='#DAF1ED';
   sheet.getRange('B6:C6').format.font={bold:true,size:10,color:'#12594F'};
   const labels=['组号','分类依据','分组名称','单位','明细行数','数量合计'];
@@ -98,11 +104,16 @@ function bom(report) {
     }
   }
   if (groups.length>18) sheet.freezePanes.freezeRows(8);
-  checks.push({name,row:7,col:1,data:[labels,...data]}, {name,row:5,col:2,data:[[total??'不合计']]});
+  checks.push({name,row:1,col:1,data:[[title]]}, {name,row:7,col:1,data:[labels,...data]}, {name,row:5,col:2,data:[[total??'不合计']]});
 }
 async function main() {
   const report=JSON.parse(readFileSync(0,'utf8'));
-  bom(report);
+  if (report.tabs) {
+    for (const [index, tab] of report.tabs.entries()) {
+      const sheet=records(tab.name, tab.headers, tab.rows, index+1);
+      if (tab.name==='待核对') sheet.getRange(`B2:B${tab.rows.length+1}`).format.fill='#FFF0CA';
+    }
+  } else bom(report);
   book.recalculate();
   const file=await SpreadsheetFile.exportXlsx(book);
   await file.save(process.argv[2]);

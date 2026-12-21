@@ -95,6 +95,26 @@ graph TD
 - 材料与采购各按单位分组，不能把两类小计相加。外购、自制、配套等只依据来源或备注中明确的标签，未标明不推断，冲突列为待核对。缺少数量、单位列有歧义、超出 Excel 精度、跨单位时不出误导性的合计。离线仅反映已存显示缓存，不展开多级用量。
 - Excel 功能使用本机已有的工作簿组件，不需要打开 Excel。默认查找用户目录下 `.cache/codex-runtimes/codex-primary-runtime/dependencies/node`。也可将服务进程的 `CAXA_REPORT_NODE` 指向可信的该运行环境 `bin/node.exe` 绝对路径，旁边的 `node_modules` 必须有 `@oai/artifact-tool`。缺失时明确报错，不联网安装，不影响其他工具。每份最多 4096 行、128 列、32768 个原始单元格，报告输入不超过 8 MiB。
 
+### 整套图纸核对
+
+例如：“检查这个工程目录及子目录里的 EXB，列出重复图号、未匹配的代号和材料文字差异，另外保存 Excel。不要改图。”
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/样图目录",
+  "recursive": true,
+  "output_path": "<WORKSPACE_ROOT>/图纸核对.xlsx",
+  "source": "offline"
+}
+```
+
+- `caxa_check_drawing_set` 要求一个明确的绝对目录，默认只检查本层。省略 `output_path` 即只读返回结果，不依赖工作簿组件。文件夹核对不会改图、改名、补图号或替用户保存。`offline` 读取显示缓存；`native_file` 通过 CRX 0.7 逐个读取已保存文件，宿主未连接、回执不确定时停止，不自动切换来源。
+- 以可见标题栏的图号为依据，不用文件名补空值。图号去除两端空白并忽略大小写，保留前导零。对照明细的代号、图号等明确列，按**直接引用**检查，不把明细序号或型号当图号。不累计跨装配层级用量。文件名不同、重复图号、名称或材料文字不同仅列作核对线索，不判断牌号是否等效。
+- `matched` 表示唯一图号匹配，仍可能有文字差异。`filename_only` 表示只有同名文件，`multiple_matches` 表示未能唯一定位，`unmatched` 只表示本次范围内没有匹配图号，不等于确认缺件。明确外购、标准件、配套来源及常见标准代号单列，不当作缺图。
+- `scan_complete` 表示是否走完指定目录，不表示完整解码。看 `state`、`read_count`、`review_required`、`issues` 及各图 `diagnostics`。多页、读图失败、隐藏表、无法定位的行和列歧义等会标为 `drawing_set_partial`。没有读到表不证明图中没有表。问题数按提示统计，一行可能有多项提示。
+- 可选的新 `.xlsx` 包含图纸目录、有明细时的明细关联和有问题时的待核对清单；不受返回分页限制。Excel 表序号和原行从 1 开始，工具的 `table_index` 从 0 开始。翻页时传首次 `revision`、`issues.next_offset` 作为 `offset`，省略 `output_path`；文件变化后需重查。
+- 单次最多 128 份 EXB、合计 256 MiB、4096 个目录项和 4096 行明细。超限拒绝，不截断出表；递归不跟随链接或联接点。工作簿依赖和另存规则同上。
+
 ### 在不切换活动图的情况下填写副本
 
 运行 CAXA 2027 x64 并[加载 CRX 0.7](native/README.md)，源码环境需要 `.[exb]`。读取模式 `source="native_file"` 在独立数据库中打开磁盘副本，适用于新 EXB、离线库无法识别图页的文件。**只用文件最后一次保存的内容**，不是窗口中尚未保存的改动。若要处理窗口版本，请先确认已保存。程序不会替你保存当前文档。
@@ -201,6 +221,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
+| `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |
 | `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
 | `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |
@@ -218,7 +239,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 本地开发版连接
 
-用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 26 项工具；不必为 CRX 另配一个 MCP 服务。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 27 项工具；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`

@@ -1,0 +1,265 @@
+"""Compare saved drawing numbers with direct BOM references, never infer a drawing from a filename."""
+from collections import Counter, defaultdict
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from typing import Literal
+
+from . import exb_workflow as exb, reports, sheets
+
+_STANDARD = re.compile(r'^(?:GB|JB|HG|DIN|ISO|JIS|EN|ANSI|BS)(?:/T)?\s*\d', re.I)
+_LABELS = {
+    'unreadable': '未能读图', 'missing_number': '标题栏图号未识别或为空', 'ambiguous_title': '标题栏信息有歧义',
+    'duplicate_number': '标题栏图号重复', 'filename_differs': '文件名与图号不同', 'table_unresolved': '明细表无法定位',
+    'hidden_table': '隐藏明细表未纳入核对', 'ambiguous_columns': '明细列有歧义', 'invalid_table': '明细表列数不一致',
+    'duplicate_serial': '明细序号重复', 'invalid_quantity': '数量未解析', 'row_unresolved': '无法定位明细行',
+    'matched': '图号匹配', 'standard': '标准代号，另核', 'external': '外购、标准件或配套',
+    'no_code': '未识别零件代号', 'self_reference': '代号指向本图', 'multiple_matches': '多个图号匹配',
+    'filename_only': '仅文件名匹配，查标题栏', 'unmatched': '范围内未匹配到图号',
+    'name_differs': '名称文字不同', 'material_differs': '材料文字不同',
+    'origin_conflict': '采购来源有歧义',
+}
+
+
+def _entries(folder):
+    # Path.iterdir can materialize a huge directory before the scan limit runs.
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            yield Path(entry.path)
+
+
+def _inventory(root, recursive):
+    folders, files, count, size = [root], {}, 0, 0
+    while folders:
+        for path in _entries(folders.pop()):
+            count += 1
+            if count > 4096:
+                raise ValueError('More than 4096 directory entries. Select a smaller drawing set.')
+            if not recursive and path.suffix.lower() != '.exb':
+                continue
+            info = path.lstat()
+            is_dir = stat.S_ISDIR(info.st_mode)
+            if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                if recursive or path.suffix.lower() == '.exb':
+                    raise ValueError(f'Linked paths are outside the drawing set: {path.name}')
+                continue
+            if is_dir and recursive:
+                folders.append(path)
+            if not stat.S_ISREG(info.st_mode) or path.suffix.lower() != '.exb':
+                continue
+            size += info.st_size
+            if len(files) >= 128 or size > 256 * 1024 * 1024:
+                raise ValueError('Select at most 128 EXB files and 256 MiB. No partial scan.')
+            files[path] = (info.st_ino, info.st_size, info.st_mtime_ns)
+    if not files:
+        raise ValueError('No EXB files in the selected scope.')
+    return dict(sorted(files.items(), key=lambda pair: str(pair[0]).casefold()))
+
+
+def _title(sheet):
+    blocks = [block for block in sheet['title'] if not block.get('hidden')]
+    if len(blocks) != 1:
+        return {}, bool(blocks)
+    result, ambiguous = {}, False
+    for key, names in [('number', ('图纸编号', '图号', '图样代号', '图纸代号')),
+                       ('name', ('图纸名称', '图名', '零件名称')), ('material', ('材料名称', '材料', '材质'))]:
+        values = {(f['value'] or '').strip() for f in blocks[0]['fields'] if (f['name'] or '').strip() in names}
+        values.discard('')
+        if len(values) == 1:
+            result[key] = values.pop()
+        elif values:
+            ambiguous = True
+    return result, ambiguous
+
+
+def _match(part, owner, by_number, by_name):
+    code = part.get('code', '').casefold()
+    if not part.get('row_resolved'):
+        return 'row_unresolved', []
+    if part['category'] == '待核对':
+        return 'origin_conflict', []
+    if part['category'] in ('外购', '配套', '标准件'):
+        return 'external', []
+    if not code:
+        return 'no_code', []
+    hits = by_number.get(code, [])
+    if not hits:
+        if _STANDARD.match(code):
+            return 'standard', []
+        candidates = by_name.get(code, [])
+        return ('filename_only' if candidates else 'unmatched'), candidates
+    if len(hits) > 1:
+        return 'multiple_matches', hits
+    if owner is hits[0]:
+        return 'self_reference', hits
+    return 'matched', hits
+
+
+def _check(drawings, parts):
+    numbers, filenames = defaultdict(list), defaultdict(list)
+    for d in drawings:
+        filenames[Path(d['file']).stem.casefold()].append(d)
+        if d.get('number'):
+            numbers[d['number'].casefold()].append(d)
+    for number, group in numbers.items():
+        for d in group:
+            if len(group) > 1:
+                d['flags'].append('duplicate_number')
+            if Path(d['file']).stem.casefold() != number:
+                d['flags'].append('filename_differs')
+    issues = [{'file': d['file'], 'issue': flag, 'number': d.get('number'), 'detail': d.get('error', '')}
+              for d in drawings for flag in d['flags']]
+    for d in drawings:
+        for index, flag in d.get('table_flags', []):
+            issues.append({'file': d['file'], 'issue': flag, 'table_index': index, 'detail': ''})
+    for part in parts:
+        owner = part.pop('owner')
+        state, hits = _match(part, owner, numbers, filenames)
+        part.update(match=state, candidates=[d['file'] for d in hits])
+        if state == 'matched':
+            for key in ('name', 'material'):
+                if part.get(key) and hits[0].get(key) and part[key] != hits[0][key]:
+                    part['flags'].append(key + '_differs')
+        elif state not in ('external', 'standard'):
+            part['flags'].append(state)
+        for flag in part['flags']:
+            detail = ''
+            if flag == 'invalid_quantity':
+                detail = '数量：' + (part.get('quantity') or '空白或未识别')
+            elif flag == 'duplicate_serial':
+                detail = '序号：' + part['serial']
+            elif flag in ('name_differs', 'material_differs'):
+                key = flag.split('_')[0]
+                detail = f"明细：{part[key]}；图纸：{hits[0][key]}"
+            issues.append({'file': part['file'], 'issue': flag, 'table_index': part['table_index'],
+                           'row': part['row'], 'code': part.get('code', ''), 'candidates': part['candidates'],
+                           'detail': detail})
+    return issues
+
+
+def _read_parts(sheet, drawing, parts):
+    for index, table in enumerate(sheet['tables']):
+        if table.get('hidden') or table.get('error') or not table['headers']:
+            flag = 'hidden_table' if table.get('hidden') else 'table_unresolved'
+            drawing.setdefault('table_flags', []).append((index, flag))
+            continue
+        rows, headers = table['rows'], table['headers']
+        if len(parts) + len(rows) > 4096:
+            raise ValueError('More than 4096 BOM rows. Select a smaller drawing set.')
+        if any(row is not None and len(row) != len(headers) for row in rows):
+            drawing.setdefault('table_flags', []).append((index, 'invalid_table'))
+            continue
+        columns, ambiguous = sheets._columns(headers)
+        stats = sheets._statistics(headers, rows)
+        missing, duplicates = set(stats['unresolved_quantity_rows']), set(stats['duplicate_serials'])
+        if ambiguous:
+            drawing.setdefault('table_flags', []).append((index, 'ambiguous_columns'))
+        for i, row in enumerate(rows, 1):
+            part = reports._part(row, columns, ambiguous)
+            flags = []
+            if part.get('serial') in duplicates:
+                flags.append('duplicate_serial')
+            if row is not None and i in missing:
+                flags.append('invalid_quantity')
+            parts.append({**part, 'file': drawing['file'], 'owner': drawing, 'table_index': index,
+                          'row': i, 'row_resolved': row is not None, 'flags': flags})
+
+
+def _workbook(drawings, parts, issues, source):
+    def labels(flags):
+        return '；'.join(_LABELS[k] for k in flags)
+
+    scope = '离线显示缓存' if source == 'offline' else '原生已保存图页'
+    tabs = [{'name': '待核对', 'headers': ['源文件', '检查结果', '表序号', '原行', '图号或代号', '关联文件', '说明'],
+             'rows': [[i['file'], _LABELS[i['issue']], i['table_index']+1 if 'table_index' in i else None,
+                       i.get('row'), i.get('code', i.get('number')), '；'.join(i.get('candidates', [])), i['detail']]
+                      for i in issues]},
+            {'name': '图纸目录', 'headers': ['源文件', '标题栏图号', '图纸名称', '材料', '图页', '明细表数', '文件提示', '读取范围', '读取说明'],
+             'rows': [[d['file'], d.get('number'), d.get('name'), d.get('material'), d.get('space_name'),
+                       d.get('table_count'), labels(d['flags']), scope, d.get('error') or d.get('note')]
+                      for d in drawings]},
+            {'name': '明细关联', 'headers': ['源文件', '表序号', '原行', '序号', '零件代号', '名称', '材料', '采购判定', '图号核对', '关联文件', '核对提示'],
+             'rows': [[p['file'], p['table_index']+1, p['row'], p.get('serial'), p.get('code'), p.get('name'),
+                       p.get('material'), p['category'], _LABELS[p['match']], '；'.join(p['candidates']), labels(k for k in p['flags'] if k != p['match'])]
+                      for p in parts]}]
+    return {'tabs': [t for t in tabs if t['rows']]}
+
+
+def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
+                           source: Literal['offline', 'native_file'] = 'offline', offset: int = 0,
+                           limit: int = 50, revision: str | None = None) -> dict:
+    """Check saved EXB title numbers and direct BOM references in one folder. No edits or renames.
+
+    Default is offline and non-recursive. native_file requires CRX 0.7. Up to 128 single-page files,
+    256 MiB and 4096 BOM rows. Optional new .xlsx for all results on the first page only. Continue issues
+    with the same revision, no output_path. Unmatched codes are review candidates, not proof of missing parts.
+    """
+    if source not in ('offline', 'native_file') or (output_path is not None and offset):
+        raise ValueError('Use saved files and specify output_path only on the first page.')
+    if offset < 0 or not 1 <= limit <= 200 or (offset and not revision):
+        raise ValueError('Use offset >= 0, limit 1–200 and the initial revision for subsequent pages.')
+    if not folder_path.strip() or not Path(folder_path).expanduser().is_absolute():
+        raise ValueError('Choose one explicit absolute project directory.')
+    root = Path(folder_path).expanduser().resolve(strict=True)
+    if not root.is_dir() or root == root.parent:
+        raise ValueError('Choose a project directory, not a drive root.')
+    output = reports._output(output_path) if output_path is not None else None
+    inventory = _inventory(root, recursive)
+    drawings, parts = [], []
+    for path in inventory:
+        d = {'file': str(path.relative_to(root)), 'flags': []}
+        drawings.append(d)
+        try:
+            sheet = sheets._snapshot(str(path), None, source)
+        except (ValueError, OSError) as exc:
+            if source != 'offline':
+                raise
+            d.update(flags=['unreadable'], error=str(exc)[:300])
+            continue
+        if sheet['state'] != 'sheet_read':
+            return {**sheet, 'file': d['file'], 'published': False, 'scan_complete': False}
+        if source == 'native_file' and sheet.get('paper_count') != 1:
+            d.update(flags=['unreadable'], error='多页文件须单独核对')
+            continue
+        title, ambiguous = _title(sheet)
+        d.update(title, space_name=sheet['space_name'], table_count=len(sheet['tables']),
+                 revision=sheet.get('file_revision', sheet['revision']))
+        if sheet.get('reader_complete') is False:
+            d['note'] = '仅核对可读字段和明细，未完整解析图纸'
+            d['diagnostics'] = sheet.get('diagnostics', {})
+        if ambiguous:
+            d['flags'].append('ambiguous_title')
+        if not d.get('number'):
+            d['flags'].append('missing_number')
+        _read_parts(sheet, d, parts)
+    issues = _check(drawings, parts)
+    stamp = exb._revision(json.dumps([str(root), recursive, source, list(inventory.values()), drawings],
+                                    sort_keys=True).encode())
+    if revision is not None and revision != stamp:
+        raise ValueError('Drawing set changed. Restart with a new revision.')
+
+    def unchanged():
+        if root.resolve(strict=True) != root or _inventory(root, recursive) != inventory:
+            raise ValueError('Drawing set changed during inspection. Restart the check.')
+        if output:
+            for path, d in zip(inventory, drawings):
+                if d.get('revision') and exb._revision(exb._read_bytes(path)) != d['revision']:
+                    raise ValueError('Drawing changed during Excel export. No report published.')
+
+    if output:
+        receipt = reports._save_excel(output, _workbook(drawings, parts, issues, source), unchanged)
+    else:
+        unchanged()
+        receipt = {'published': False}
+    for issue in issues:
+        issue['message'] = _LABELS[issue['issue']]
+    flags = Counter(i['issue'] for i in issues)
+    partial = any(flags[k] for k in ('unreadable', 'hidden_table', 'table_unresolved', 'row_unresolved', 'ambiguous_columns', 'invalid_table'))
+    return {'state': 'drawing_set_partial' if partial else 'drawing_set_checked', 'folder_path': str(root),
+            'source': source, 'recursive': recursive, 'scope': 'saved_direct_references_only',
+            'revision': stamp, 'file_count': len(drawings), 'read_count': len(drawings)-flags['unreadable'],
+            'bom_row_count': len(parts), 'match_counts': dict(Counter(p['match'] for p in parts)),
+            'issue_counts': dict(flags), 'issues': sheets._page(issues, offset, limit), 'drawings': drawings,
+            'scan_complete': True, 'review_required': bool(issues), **receipt}
