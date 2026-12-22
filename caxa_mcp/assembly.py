@@ -112,7 +112,7 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
     unreadable=[d['file'] for d in scan['drawings'] if 'unreadable' in d['flags']]
     incomplete=[d['file'] for d in scan['drawings'] if d['file'] in visited and d.get('note')]
     return dict(state='assembly_partial' if issues or unreadable or incomplete else 'assembly_analyzed',
-                source=source,root_file=file,machines=machines,revision=stamp,file_count=len(scan['drawings']),
+                source=source,root_file=file,machines=machines,revision=stamp,offline_cache=scan['offline_cache'],file_count=len(scan['drawings']),
                 row_occurrences=edges,issue_counts=dict(Counter(i['issue'] for i in issues)),
                 excluded_branches=sum(i['excluded'] for i in issues),unreadable_files=unreadable,
                 incomplete_reader_files=incomplete,known_leaf_totals=sheets._page(items,offset,limit),

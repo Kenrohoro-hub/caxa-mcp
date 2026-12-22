@@ -1,11 +1,12 @@
 """Read one EXB sheet, preserving the distinction between display caches and live CRX data."""
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, OrderedDict
 from decimal import Decimal, localcontext
 import hashlib
 import json
 import math
 import re
+from threading import Lock
 from typing import Literal
 
 from typing_extensions import TypedDict
@@ -70,10 +71,34 @@ def _cached_table(g):
     return {'headers': headers, 'rows': rows, 'unresolved': unresolved}
 
 
-def _offline(file_path, space_name):
+# Successful, single-page offline scans only. Never keep raw drawings or a caller's mutable result.
+_scan_cache = OrderedDict()
+_cache_lock = Lock()
+
+
+def _offline(file_path, space_name, scan_stats=None):
     path = exb._exb_path(file_path)
     data = exb._read_bytes(path)
-    return _offline_sheet(path, data, exb._decode(data), space_name)
+    if scan_stats is None or space_name is not None:
+        return _offline_sheet(path, data, exb._decode(data), space_name)
+    digest = exb._revision(data)
+    with _cache_lock:
+        cached = _scan_cache.get(digest)
+        if cached is not None:
+            _scan_cache.move_to_end(digest)
+    if cached is not None:
+        scan_stats['reused'] += 1
+        return dict(json.loads(cached), document_path=str(path))
+    scan_stats['parsed'] += 1
+    sheet = _offline_sheet(path, data, exb._decode(data), None)
+    payload = json.dumps({k: v for k, v in sheet.items() if k != 'document_path'}, ensure_ascii=False).encode()
+    # 256 entries cover two maximum-size projects; cap the serialized payload at 32 MiB total.
+    if len(payload) <= 128 * 1024:
+        with _cache_lock:
+            _scan_cache[digest] = payload
+            if len(_scan_cache) > 256:
+                _scan_cache.popitem(last=False)
+    return sheet
 
 
 def _offline_sheet(path, data, doc, space_name):
@@ -112,9 +137,9 @@ def _offline_sheet(path, data, doc, space_name):
             'tables': tables, **fields}
 
 
-def _snapshot(file_path, space_name, source):
+def _snapshot(file_path, space_name, source, scan_stats=None):
     if source == 'offline':
-        return _offline(file_path, space_name)
+        return _offline(file_path, space_name, scan_stats)
     if source == 'native_file':
         path = exb._exb_path(file_path).resolve(strict=True)
         if path.suffix.lower() != '.exb' or ':' in path.name:

@@ -200,11 +200,12 @@ def _root(folder_path):
 def _scan(root, recursive, source):
     inventory = _inventory(root, recursive)
     drawings, parts = [], []
+    stats = dict(parsed=0, reused=0) if source == 'offline' else None
     for path in inventory:
         d = {'file': str(path.relative_to(root)), 'flags': []}
         drawings.append(d)
         try:
-            sheet = sheets._snapshot(str(path), None, source)
+            sheet = sheets._snapshot(str(path), None, source, stats)
         except (ValueError, OSError) as exc:
             if source != 'offline':
                 raise
@@ -229,7 +230,7 @@ def _scan(root, recursive, source):
     issues = _check(drawings, parts)
     stamp = exb._revision(json.dumps([str(root), recursive, source, list(inventory.values()), drawings],
                                     sort_keys=True).encode())
-    return dict(scan_complete=True, inventory=inventory, drawings=drawings, parts=parts, issues=issues, revision=stamp)
+    return dict(scan_complete=True, offline_cache=stats, inventory=inventory, drawings=drawings, parts=parts, issues=issues, revision=stamp)
 
 
 def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
@@ -277,4 +278,4 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
             'revision': stamp, 'file_count': len(drawings), 'read_count': len(drawings)-flags['unreadable'],
             'bom_row_count': len(parts), 'match_counts': dict(Counter(p['match'] for p in parts)),
             'issue_counts': dict(flags), 'issues': sheets._page(issues, offset, limit), 'drawings': drawings,
-            'scan_complete': True, 'review_required': bool(issues), **receipt}
+            'scan_complete': True, 'offline_cache': scan['offline_cache'], 'review_required': bool(issues), **receipt}

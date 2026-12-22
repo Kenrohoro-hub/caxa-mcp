@@ -143,6 +143,13 @@ class SetStdioTests(IsolatedAsyncioTestCase):
                 self.assertEqual(result['match_counts']['unmatched'], 15)
                 self.assertEqual(result['issues']['next_offset'], 1)
                 self.assertTrue(result['published'])
+                self.assertEqual(result['offline_cache'], {'parsed': 3, 'reused': 0})
+                more = await session.call_tool('caxa_check_drawing_set',
+                    {'folder_path': tmp, 'limit': 1, 'offset': 1, 'revision': result['revision']})
+                self.assertFalse(more.isError, more.content[0].text[:300])
+                page = more.structuredContent or json.loads(more.content[0].text)
+                self.assertEqual(page['offline_cache'], {'parsed': 0, 'reused': 3})
+                self.assertEqual(page['issues']['offset'], 1)
                 with ZipFile(out) as z:
                     for idx, count in enumerate([result['issues']['count'], 3, 33], 1):
                         data = ET.fromstring(z.read(f'xl/worksheets/sheet{idx}.xml'))
