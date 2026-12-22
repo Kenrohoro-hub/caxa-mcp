@@ -73,7 +73,10 @@ def _cached_table(g):
 def _offline(file_path, space_name):
     path = exb._exb_path(file_path)
     data = exb._read_bytes(path)
-    doc = exb._decode(data)
+    return _offline_sheet(path, data, exb._decode(data), space_name)
+
+
+def _offline_sheet(path, data, doc, space_name):
     if not doc.spaces:
         raise ValueError('Offline reader cannot resolve EXB sheets. Use CRX with this drawing instead.')
     spaces = [s for s in doc.spaces if space_name is None or s.name.value == space_name]

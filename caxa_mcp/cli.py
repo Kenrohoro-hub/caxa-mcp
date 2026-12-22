@@ -1,6 +1,7 @@
 """Portable entry point and configuration snippets for local MCP clients."""
 
 import argparse
+import asyncio
 import json
 from pathlib import Path
 import sys
@@ -51,11 +52,11 @@ def _configuration(client, command, caxa_path):
     return json.dumps(config, ensure_ascii=False, indent=2)
 
 
-def run(controller, start_server):
+def run(controller, start_server, check):
     parser = argparse.ArgumentParser(prog="caxa-mcp", description="Local CAXA MCP server for Windows.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    mode.add_argument("--check", action="store_true", help="Report CAXA installation and window status.")
+    mode.add_argument("--check", action="store_true", help="Check MCP, optional dependencies, CAXA and CRX without launching anything.")
     mode.add_argument(
         "--config",
         choices=("generic", "codex", "vscode", "opencode"),
@@ -69,7 +70,7 @@ def run(controller, start_server):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     if options.check:
-        status = controller.get_status()
+        status = asyncio.run(check())
         print(json.dumps(status, ensure_ascii=False, indent=2))
         return 0 if status["installed"] else 1
 

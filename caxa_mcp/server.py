@@ -18,14 +18,20 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import batch, bom_excel, design, drawing_set, dxf_workflow, exb_workflow, native, reports, sheets, templates, title_excel
+from caxa_mcp import __version__, health, batch, bom_excel, design, drawing_set, dxf_workflow, exb_workflow, native, reports, review, locator, sheets, templates, title_excel
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
 # Initialize FastMCP Server
 mcp = FastMCP("caxa-cad-server")
+# FastMCP otherwise advertises the SDK version instead of this service version.
+mcp._mcp_server.version = __version__
 mcp.add_tool(native.caxa_native_status)
 mcp.add_tool(native.caxa_native_query)
+mcp.add_tool(review.caxa_list_exb_pages)
+mcp.add_tool(review.caxa_review_exb)
+mcp.add_tool(review.caxa_compare_exb)
+mcp.add_tool(locator.caxa_preview_exb)
 mcp.add_tool(sheets.caxa_inspect_drawing_info)
 mcp.add_tool(sheets.caxa_read_bom)
 mcp.add_tool(sheets.caxa_update_bom)
@@ -74,12 +80,12 @@ def _get_or_create_engine() -> CADEngine:
 
 
 @mcp.tool()
-def caxa_status() -> Dict[str, Any]:
+async def caxa_status() -> dict[str, Any]:
     """
     Check CAXA CAD installation and process status on the host machine.
-    Returns executable path, window state, and separate CRX connection status.
+    Reports this service version, tool count, paths, dependencies and actual CRX capabilities. No launch.
     """
-    return {**controller.get_status(), "crx": native.caxa_native_status()}
+    return health.status(controller.get_status(), native.caxa_native_status(), await mcp.list_tools())
 
 
 @mcp.tool()
@@ -628,7 +634,7 @@ def main():
     """Run the standard stdio service or print local setup information."""
     from caxa_mcp.cli import run
 
-    raise SystemExit(run(controller, lambda: mcp.run(transport="stdio")))
+    raise SystemExit(run(controller, lambda: mcp.run(transport="stdio"), caxa_status))
 
 
 if __name__ == "__main__":

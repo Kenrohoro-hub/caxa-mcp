@@ -140,6 +140,10 @@ def caxa_inspect_native_design(file_path: str, include_links: bool = False, offs
         if include_links:
             result['visible_headers'], links = _links(data, sheet)
             result['links'] = sheets._page(links, offset, limit)
+            counts = Counter(key for link in links for key in link['row_ids'])
+            result['link_review'] = sheets._page([
+                {'row_id': key, 'serial': serial, 'leader_count': counts[key]}
+                for key, serial in _serials(sheet).items() if counts[key] != 1], offset, limit)
         batch._read_unchanged(path, revision)
         return result
     except _ReceiptError as exc:
@@ -285,6 +289,20 @@ def _verify(expected, after):
             raise ValueError(f'Unexpected {key} after EXB reopen. No output published.')
 
 
+def _dimension_review(data, space_name, edits):
+    result = {'required': True, 'association_verified': False, 'scope': 'same_page_diameter_text_only'}
+    try:
+        doc = exb._decode(data)
+    except ValueError:
+        return {**result, 'state': 'reader_unavailable'}
+    spaces = [s for s in doc.spaces if s.name.value == space_name]
+    if len(spaces) != 1:
+        return {**result, 'state': 'page_unresolved'}
+    return {**result, 'state': 'candidates_only', 'reader_complete': doc.report.complete,
+            'old_diameters': [{'diameter': d, **exb._annotation_hints(doc, spaces[0].block_id, d)}
+                              for d in sorted({e['old_diameter'] for e in edits})]}
+
+
 def _edit_copy(file_path, output_path, space_name, file_revision, preview_id, op, *,
                edits=None, template_path=None, row_args=None):
     if not file_revision:
@@ -307,7 +325,8 @@ def _edit_copy(file_path, output_path, space_name, file_revision, preview_id, op
         expected = deepcopy(before)
         if op == 'resize_circles_copy':
             payload = _resize(expected, edits)
-            change = dict(edits=edits, updates_dimensions=False, updates_constraints=False)
+            change = dict(edits=edits, updates_dimensions=False, updates_constraints=False,
+                          dimension_review=_dimension_review(data, space_name, edits))
         elif op == 'edit_rows_copy':
             visible_headers, links = _links(data, before)
             payload, change = _row_edit(expected, links, *row_args)

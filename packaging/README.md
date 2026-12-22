@@ -1,6 +1,6 @@
 # CAXA MCP 便携版（Windows x64）
 
-本快照包含 38 个 MCP 工具（服务版本 0.3.0，插件版本 0.9）。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 0.9。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
+服务版本和工具数见 `BUILD-INFO.txt`，插件版本 0.9。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 0.9。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
 
 ## 在另一台电脑上使用
 
@@ -19,7 +19,7 @@ run-app.cmd --config generic
 run-app.cmd --check
 ```
 
-`generic` 输出使用 `mcpServers` 的 JSON 配置。`--check` 只查本机 CAXA 安装和窗口，不证明 CRX 已加载。
+`generic` 输出使用 `mcpServers` 的 JSON 配置。双击 `check-env.cmd` 或执行 `--check`，检查实际运行目录、版本、工具数、组件和 CRX 连接。不改系统配置。图板未安装时检查返回码为 1，离线功能仍可用。`service.manifest_consistent` 应为 `true`；`actions` 列出当前可用功能和缺少的条件。Excel 仅检查组件位置，实际导出才验证工作簿。
 
 | 我想做什么 | 可用能力 |
 | --- | --- |
@@ -34,9 +34,15 @@ run-app.cmd --check
 | 编辑明细表、换图框 | `caxa_update_bom` 修改单元格；`caxa_edit_bom_rows` 增行、排序、删除无引线的普通二维行。排序不重编号，删行会重建表，不用于三维关联表。`caxa_replace_frame_template` 只替换同幅面同方向空白 `.cfm` 图框，不替换标题栏。 |
 | 通过 Excel 批量修改 | `caxa_export_titleblocks_excel` 与 `caxa_import_titleblocks_excel` 处理标题栏；`caxa_export_bom_edit_excel` 与 `caxa_import_bom_excel` 处理明细，并可选择联动唯一配套零件图。请使用对应填写表，不要回传统计报表。 |
 
+## 图纸复核
+
+- “列出这张 EXB 的图页，检查第二页的直径标注候选和明细序号。”使用 `caxa_list_exb_pages` 和 `caxa_review_exb`。同值不是关联证明。
+- “高亮选中的独立圆。”`caxa_preview_exb` 使用 `caxa_inspect_exb` 的实体 ID 与文件版本，返回定位图，省略图块、尺寸和文字。它不是生产图。
+- “对比这两份 EXB，列出图框字段、标题栏、明细和孔径变化。”`caxa_compare_exb` 默认读显示缓存，当前版单页图可用 `source="native_file"`。不比较所有图元，歧义需人工复核。
+
 ## 第一次试用
 
-让 Agent 先“检查连接并列出当前工具，再用一张样图副本读取标题栏、明细和独立圆，不保存”。如果仍只有 22 个工具或连接的是旧模块，请核对客户端启动路径与加载的 CRX 是否来自同一解压目录，重新连接。不要同时运行两个目标图板实例。
+让 Agent 先“检查连接并列出当前工具，再用一张样图副本读取标题栏、明细和独立圆，不保存”。如果工具数与 `BUILD-INFO.txt` 不同或连接的是旧模块，请核对客户端启动路径与加载的 CRX 是否来自同一解压目录，重新连接。不要同时运行两个目标图板实例。
 
 原生编辑以磁盘已保存版本为准。要求 Agent 先展示新旧值和输出路径，确认后使用原参数和 `preview_id`，仅另存新文件或新目录。结果为 `published=true` 后再验收，必要时用 `native_file` 重读；请求状态不明时凭 `request_id` 查询原回执，不要重复写入。更改圆径后须复核尺寸标注、视图和技术要求。本工具不替代人工审图。
 

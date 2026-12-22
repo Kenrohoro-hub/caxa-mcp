@@ -60,7 +60,7 @@ async def verify(args, tmp):
     endpoint = StdioServerParameters(command=codex['command'],args=codex['args'],env={**env,**codex.get('env',{})},cwd=str(working))
     with TemporaryFile(mode='w+',encoding='utf-8') as logs:
         async with stdio_client(endpoint,errlog=logs) as (read,write), ClientSession(read,write) as session:
-            await session.initialize()
+            handshake = await session.initialize()
             names = {t.name for t in (await session.list_tools()).tools}
             check(len(names) == args.tools and {'caxa_resize_native_circles','caxa_edit_bom_rows','caxa_import_bom_excel','caxa_replace_frame_template'} <= names, sorted(names))
             async def call(name, **kw):
@@ -71,6 +71,8 @@ async def verify(args, tmp):
             status = await call('caxa_status')
             print('stdio tools:',len(names),'CRX state:',status['crx']['state'],flush=True)
             if 'service' in host:
+                check(handshake.serverInfo.version == info['Service version'] == host['service']['version'],info)
+                check(host['service']['manifest_consistent'] and Path(host['service']['directory'])==root,host)
                 check(status['service']==host['service'] and status['service']['tool_count']==len(names),status)
             a,b = working/'法兰.dxf', working/'四孔改径.dxf'
             drawing = await call('caxa_generate_flange_dxf',output_path=str(a),part_no='TEST-01',material='45钢')
@@ -89,6 +91,20 @@ async def verify(args, tmp):
             bom = await call('caxa_read_bom',file_path=str(hm))
             check(circles['circles']['match_count']==41 and bom['state']=='bom_read' and bom['rows']['count']==8,bom)
             print('EXB circles:',circles['circles']['match_count'],'BOM rows:',len(bom['rows']['items']),flush=True)
+            if 'caxa_review_exb' in names:
+                pages = await call('caxa_list_exb_pages',file_path=str(pic))
+                check(pages['pages']['items'][0]['direct_entities']['Circle']==41,pages)
+                dims = await call('caxa_review_exb',file_path=str(pic),diameter=118)
+                check(dims['annotations']['count']==1 and not dims['association_verified'],dims)
+                labels = await call('caxa_review_exb',file_path=str(hm))
+                check(labels['serial_review']['callout_count']==8 and not labels['serial_review']['issue_count'],labels)
+                diff = await call('caxa_compare_exb',before_path=str(pic),after_path=str(pic))
+                check(not diff['changes']['count'] and not diff['full_drawing_verified'],diff)
+                response = await session.call_tool('caxa_preview_exb',dict(file_path=str(pic),
+                    highlight_ids=[120,121],file_revision=pages['file_revision']))
+                check(not response.isError and response.content[-1].type=='image' and
+                      response.structuredContent['highlighted']==[120,121],str(response.content)[:250])
+                print('Review: 1 diameter note, 8 labels, comparison and MCP image verified',flush=True)
             if args.excel:
                 xlsx=working/'明细统计.xlsx'
                 report = await call('caxa_export_bom_excel',file_path=str(hm),output_path=str(xlsx))

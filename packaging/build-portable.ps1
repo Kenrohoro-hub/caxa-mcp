@@ -68,12 +68,14 @@ try {
         $modules = Join-Path $bundle 'crx'
         $null = [IO.Directory]::CreateDirectory($modules)
         Copy-Item -LiteralPath $crx -Destination $modules
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'run-app.cmd') -Destination $bundle
-        @("Server commit: $commit", "CPython win-amd64: $version", "CRX SHA256: $((Get-FileHash -LiteralPath $crx).Hash)") |
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'run-app.cmd'), (Join-Path $PSScriptRoot 'check-env.cmd') -Destination $bundle
+        $metadata = & $embeddedPython -B -c 'import asyncio, json, ezexb, win32pipe; from caxa_mcp import __version__; from caxa_mcp.server import mcp; print(json.dumps([__version__,len(asyncio.run(mcp.list_tools()))]))'
+        if ($LASTEXITCODE) { throw 'Embedded MCP metadata check failed.' }
+        $service, $tools = $metadata | ConvertFrom-Json
+        if (!$service -or !$tools) { throw 'Missing embedded service version or tool count.' }
+        @("Server commit: $commit", "Service version: $service", "MCP tools: $tools", "CPython win-amd64: $version", "CRX SHA256: $((Get-FileHash -LiteralPath $crx).Hash)") |
             Set-Content -LiteralPath (Join-Path $bundle 'BUILD-INFO.txt') -Encoding ascii
 
-        & $embeddedPython -B -c 'import caxa_mcp.server, ezexb, win32pipe; print("Embedded MCP imports OK")'
-        if ($LASTEXITCODE) { throw 'Embedded MCP smoke test failed.' }
         $temporaryZip = Join-Path $staging 'portable.zip'
         [IO.Compression.ZipFile]::CreateFromDirectory($bundle, $temporaryZip, [IO.Compression.CompressionLevel]::Optimal, $true)
         [IO.File]::Copy($temporaryZip, $output, $false)

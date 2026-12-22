@@ -71,6 +71,12 @@
 - **范围**：保持单页、已保存副本。未核验全部标注、几何约束和渲染；未验收企业图或其他电脑。
 - **0.9 便携快照**：`dist/CAXA-MCP-Portable-Windows-x64-CRX0.9-46f735f.zip`，附 `.sha256`。保留 0.5。用 `packaging/verify-portable.py` 在独立中文路径解压，验证两种配置、启动器、真实 stdio 38 项工具、四孔 10→12、Pic8 的 41 圆、HM-00 的 8 行明细及 Excel 导出；样图副本未变。Excel 使用本机现有组件。包中 CRX 与构建字节一致，验收时图板未运行，不等于在另一台电脑加载了插件。
 
+## 服务 1.0 / CRX 0.9
+
+- 服务版本统一从包内版本读取，握手、`--version`、`--check`、`caxa_status` 和新便携包清单可相互核对。新增离线页目录、序号和标注复核、直接图元 PNG 高亮与双图对比。原生比对只读单页；独立圆改径预览增加标注候选，仍不改尺寸或约束。详见[复核说明](../README.md#图纸复核和定位服务-10)。
+- **信息处理组件实测**：本机有官方 CAXACADInfo SDK、Reader/Writer 示例和已注册的 `CAXAInfo.EBInfo`，组件版本 27.0.0.21423。图板未运行时 COM 可创建；HM-00 和组件 SDK 自带 Sample02 副本均 `OpenFile=false`，后者英文路径 `GetPaperCount=0`，原件与副本不变。官方示例提示检查安装与许可，失败原因未单独证实。未测试写入，未启用自动降级。自检不激活 COM。
+- **样图范围**：Pic8 共 155 个直接几何图元参与定位，Ø118、Ø126 高亮可见，Ø118 命中 1 个有公差的尺寸显示记录；HM-00 显示缓存 8 行、8 个序号。缓存校对不证明原生关联。未在新版服务中重做图板内编辑验收。
+
 ## 构建
 
 使用 2027 的 `CRX/Inc`、`CRX/Lib` 和官方 `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1`。该版本示例依赖 **MSVC v142 x64、对应的 MFC、Windows 10 SDK 与 MSBuild**。VS2019 或装齐这些组件的 [Visual Studio Build Tools 2022](https://learn.microsoft.com/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) 就能构建，不需要 VC++ 2010。绘图机不必安装编译器。

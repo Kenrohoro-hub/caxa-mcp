@@ -276,6 +276,19 @@ graph TD
 - `preview` 只列发生变化的文件。先核对 `drawings[].changes`、`output_name` 和 `unchanged_count`。确认后用原参数加 `preview_id` 再调用。改过或重新保存了工作簿、源图或更换输出位置后请重新预览；源图或底稿已失效时重新导出。
 - **仅为改动的图纸生成新 EXB**。命名方式、冲突处理、重开核验和整批发布规则见[批量填写和按图号另存](#批量填写和按图号另存)。只接受 `batch_verified` 且 `published=true` 作为回写成功，不把明细表导出文件当作填写表。
 
+## 图纸复核和定位（服务 1.0）
+
+先请 Agent “检查本次连接的版本、目录和可执行操作，不启动图板”。`caxa_status` 和 `--check` 共用检测，`service` 标明服务、运行环境和包内清单是否一致，`crx` 单独显示连接。`actions` 是环境条件，不是图纸验收。Excel 检查组件路径，未试写。信息处理组件注册不代表许可或能打开文件，未接入编辑。
+
+| 任务 | 用法和边界 |
+| --- | --- |
+| 找到图页 | `caxa_list_exb_pages(file_path)` 返回页名、ID、比例、直接图元数量及 `file_revision`。后续页带同一版本。多页按唯一 `space_name` 选择，不改变原生编辑的单页限制。 |
+| 查看选中圆 | `caxa_inspect_exb` 取 `circles.items[].entity_id` 和 `revision`，把后者作为 `file_revision`，前者作为 `highlight_ids` 传给 `caxa_preview_exb`。最多 16 个圆。直接返回 PNG，显示本页直接直线、圆弧、圆的 XY 投影。不是完整图板渲染，不混用 CRX 的 `index`。 |
+| 校对标注和序号 | `caxa_review_exb(file_path, space_name, diameter=118)` 可找旧直径标注及同值圆；省略直径则列出所有识别到的直径文字。`serial_review` 检查显示序号缺失、重复和未定位情况。数量相同不证明关联正确。原生 `include_links=true` 时另有 `link_review`，列出引线命中次数不等于 1 的行。改径预览附 `dimension_review`，不会改标注。 |
+| 比较新旧版本 | `caxa_compare_exb(before_path, after_path)` 对比同页标题栏、图框字段、明细、序号显示和直接圆。`source="native_file"` 用 CRX 0.9 读取已保存的单页文件并核对框线。两侧同一来源，不自动降级。按同层、同圆心分组列出减少和增加的直径，不强配同心圆。歧义见 `unresolved`。后续页带 `revision`。无差异不等于两张图完全相同。 |
+
+离线结果基于可读的图纸数据与显示缓存，检查 `reader_complete` 和诊断。当前格式解析不到页时，用原生读取；不能据此判定图中没有对象。
+
 ## Windows x64 便携包
 
 便携快照 `dist/CAXA-MCP-Portable-Windows-x64-CRX0.9-46f735f.zip` 含服务 0.3.0、38 个工具和 CRX 0.9，附 `.sha256`。CRX 0.5 历史包仅有 22 个工具。Excel 需目标机另有工作簿运行环境。
@@ -390,7 +403,7 @@ CAXA 窗口操作需要已登录且未锁屏的 Windows 桌面。若 CAXA 弹出
 
 ## 本地开发版连接
 
-用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后应看到 28 项工具；不必为 CRX 另配一个 MCP 服务。
+用下列字段直接连接当前源码，避免误接到已安装的旧版。将 `<PROJECT_ROOT>` 换成项目根目录的绝对路径。改用已装项目依赖的 Python 也可以。客户端重新连接后用 `caxa_status` 核对服务版本、目录和实际工具总数；不必为 CRX 另配一个 MCP 服务。
 
 - `command`：`<PROJECT_ROOT>/.venv/Scripts/python.exe`
 - `args`：`["<PROJECT_ROOT>/server.py"]`

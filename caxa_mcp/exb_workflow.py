@@ -25,7 +25,7 @@ _BASIC_GEOMETRY = {
     "Nurbs": ("plane", "degree", "type_raw", "planar_type_raw", "control_points", "knots"),
     "Polyline": ("closed", "normal"),
 }
-_DIAMETER_TEXT = re.compile(r"(?:[ØøΦφ⌀]|%%c)\s*([0-9]+(?:[.,][0-9]+)?)", re.IGNORECASE)
+_DIAMETER_TEXT = re.compile(r"(?:[ØøΦφ⌀]|%%?c)\s*([0-9]+(?:[.,][0-9]+)?)", re.IGNORECASE)
 
 
 def _reader():
@@ -198,25 +198,35 @@ def _basic_geometry(document) -> Counter:
     return result
 
 
-def _annotation_hints(document, block_id: int, old_diameter: float) -> dict:
-    hints = []
-    total = 0
+def _diameter_notes(document, block_id):
+    # EXB stores the prefix and numeric value separately. Prefer actual display strings.
     for entity in document.entities:
-        if entity.block_id != block_id:
+        if entity.block_id != block_id or entity.kind not in ('Text', 'Dimension'):
             continue
-        if entity.kind == "Text":
-            texts = (entity.geometry.contents,)
-        elif entity.kind == "Dimension":
-            texts = (text.value for text in entity.geometry.text_fields_stored)
+        g = entity.geometry
+        if entity.kind == 'Text':
+            texts = [g.contents]
         else:
-            continue
+            texts = [r.geometry.geometry.contents for r in getattr(g, 'presentation_records', ())
+                     if r.geometry is not None and getattr(r.geometry.geometry, 'kind', None) == 'Text']
+            texts.extend(t.value for t in g.text_fields_stored)
+        seen = set()
         for text in texts:
-            if any(_close(float(value.replace(",", ".")), old_diameter)
-                   for value in _DIAMETER_TEXT.findall(text)):
-                total += 1
-                if len(hints) < 12:
-                    hints.append({"entity_id": entity.id, "kind": entity.kind, "text": text[:180]})
-    return {"match_count": total, "items": hints}
+            for raw in _DIAMETER_TEXT.findall(text):
+                diameter = float(raw.replace(',', '.'))
+                if math.isfinite(diameter) and diameter > 0 and diameter not in seen:
+                    seen.add(diameter)
+                    yield {'entity_id': entity.id, 'kind': entity.kind, 'text': text[:180], 'diameter': diameter}
+
+
+def _annotation_hints(document, block_id: int, old_diameter: float) -> dict:
+    hints, total = [], 0
+    for note in _diameter_notes(document, block_id):
+        if _close(note['diameter'], old_diameter):
+            total += 1
+            if len(hints) < 12:
+                hints.append({k: note[k] for k in ('entity_id', 'kind', 'text')})
+    return {'match_count': total, 'items': hints}
 
 
 def _coverage_problem(document) -> str | None:
