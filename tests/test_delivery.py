@@ -66,6 +66,24 @@ class DeliveryTests(TestCase):
         with self.assertRaises(FileExistsError):
             self.run_tool(key, **options)
 
+    def test_expected_values_block_or_bind_delivery_without_editing(self):
+        opts = dict(expected_title_fields={'图纸编号': 'ABC-1'})
+        key = self.run_tool(**opts)['preview_id']
+        with self.assertRaisesRegex(ValueError, 'Preview again'):
+            self.run_tool(key, expected_title_fields={'材料': 'HT200'})
+        with self.assertRaises(ValueError):
+            self.run_tool(block_issues=['field_missing'])
+        with self.assertRaises(ValueError):
+            self.run_tool(source='series', profile_formats=['pdf'], profile_units='mm', **opts)
+        blocked = self.run_tool(expected_title_fields={'材料': 'HT250'}, expected_frame_fields={'登记': ''})
+        self.assertNotIn('preview_id', blocked)
+        self.assertEqual(blocked['drawings'][0]['blocked'], ['field_differs', 'field_missing'])
+        self.assertIn('HT200', blocked['drawings'][0]['field_problems'][0])
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.run_tool(key, **opts)['drawings'][0]['field_check'], 'matched')
+        self.assertEqual(json.loads((self.dest/'changes.json').read_text('utf8'))['expected_fields'],
+                         {'title': {'图纸编号': 'ABC-1'}})
+
     def test_duplicate_names_and_numbers_missing_fields_and_bad_read(self):
         extra = self.source / '另图.exb'
         extra.write_bytes(b'EXB2')

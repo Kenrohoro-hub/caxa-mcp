@@ -12,7 +12,10 @@ from . import exb_workflow as exb, reports, sheets
 TITLE_ALIASES = {'number': ('图纸编号', '图号', '图样代号', '图纸代号'), 'name': ('图纸名称', '图名', '零件名称'),
                  'material': ('材料名称', '材料', '材质')}
 _STANDARD = re.compile(r'^(?:GB|JB|HG|DIN|ISO|JIS|EN|ANSI|BS)(?:/T)?\s*\d', re.I)
+FIELD_ERRORS = {'field_missing': '未找到指定字段', 'field_ambiguous': '字段或所属块不唯一',
+                'field_unreadable': '字段值无法读取', 'field_differs': '字段内容不符'}
 _LABELS = {
+    **FIELD_ERRORS,
     'unreadable': '未能读图', 'missing_number': '标题栏图号未识别或为空', 'ambiguous_title': '标题栏信息有歧义',
     'duplicate_number': '标题栏图号重复', 'filename_differs': '文件名与图号不同', 'table_unresolved': '明细表无法定位',
     'hidden_table': '隐藏明细表未纳入核对', 'ambiguous_columns': '明细列有歧义', 'invalid_table': '明细表列数不一致',
@@ -197,12 +200,52 @@ def _root(folder_path):
     return root
 
 
-def _scan(root, recursive, source, *, keep_sheets=False):
+def _field_rules(title, frame):
+    rules = {}
+    for section, fields in [('title', title), ('frame', frame)]:
+        if fields is None:
+            continue
+        if not fields or any(not name.strip() or len(name) > 236 or len(value) > 1024
+                             or any(ord(c) < 32 for c in name + value) for name, value in fields.items()):
+            raise ValueError('请提供准确的字段名和单行期望文本；空字符串表示必须为空。')
+        rules[section] = fields
+    if sum(map(len, rules.values())) > 16:
+        raise ValueError('标题栏和图框合计最多核对 16 个字段。')
+    return rules
+
+
+def _field_issues(sheet, drawing, rules):
+    for section, fields in rules.items():
+        label = '标题栏' if section == 'title' else '图框'
+        blocks = [b for b in sheet.get(section, []) if not b.get('hidden')]
+        for name, expected in sorted(fields.items()):
+            values = [f.get('value') for b in blocks for f in b['fields'] if f.get('name') == name]
+            actual = None
+            if len(blocks) > 1 or len(values) > 1:
+                issue = 'field_ambiguous'
+            elif not values:
+                issue = 'field_missing'
+            elif not isinstance(values[0], str):
+                issue = 'field_unreadable'
+            elif values[0] != expected:
+                issue, actual = 'field_differs', values[0]
+            else:
+                continue
+            found = FIELD_ERRORS[issue] if actual is None else f'「{actual}」'
+            yield dict(file=drawing['file'], number=drawing.get('number'), issue=issue, section=section,
+                       field=name, expected=expected, actual=actual,
+                       detail=f'{label}：{name}，期望「{expected}」，实际{found}')
+
+
+def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None):
     inventory = _inventory(root, recursive)
     drawings, parts, snapshots = [], [], {}
+    field_issues = []
     stats = dict(parsed=0, reused=0) if source == 'offline' else None
     for path in inventory:
         d = {'file': str(path.relative_to(root)), 'flags': []}
+        if field_rules:
+            d['field_check'] = 'unresolved'
         drawings.append(d)
         try:
             sheet = sheets._snapshot(str(path), None, source, stats)
@@ -228,10 +271,17 @@ def _scan(root, recursive, source, *, keep_sheets=False):
             d['flags'].append('ambiguous_title')
         if not d.get('number'):
             d['flags'].append('missing_number')
+        if field_rules:
+            problems = list(_field_issues(sheet, d, field_rules))
+            field_issues.extend(problems)
+            d['field_check'] = ('unresolved' if any(i['issue'] != 'field_differs' for i in problems)
+                                else 'differs' if problems else 'matched')
         _read_parts(sheet, d, parts)
-    issues = _check(drawings, parts)
+    issues = field_issues + _check(drawings, parts)
     stamp = exb._revision(json.dumps([str(root), recursive, source, list(inventory.values()), drawings],
                                     sort_keys=True).encode())
+    if field_rules:
+        stamp = exb._revision(json.dumps([stamp, field_rules, field_issues], sort_keys=True).encode())
     return dict(scan_complete=True, offline_cache=stats, inventory=inventory, drawings=drawings,
                 parts=parts, issues=issues, revision=stamp, snapshots=snapshots)
 
@@ -247,9 +297,13 @@ def _unchanged(root, recursive, scan, *, verify_content=False):
 
 def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
                            source: Literal['offline', 'native_file'] = 'offline', offset: int = 0,
-                           limit: int = 50, revision: str | None = None) -> dict:
+                           limit: int = 50, revision: str | None = None,
+                           expected_title_fields: dict[str, str] | None = None,
+                           expected_frame_fields: dict[str, str] | None = None) -> dict:
     """Check saved EXB title numbers and direct BOM references in one folder. No edits or renames.
 
+    expected_title_fields / expected_frame_fields 按模板原名逐格核对，空字符串要求字段存在且为空。
+    field_check_counts 按图统计，不将缺失、重名或读不到的字段当作空白。校验的是所选来源，不核实图面排版。
     Default is offline and non-recursive. native_file requires CRX 0.7. Up to 128 single-page files,
     256 MiB and 4096 BOM rows. Optional new .xlsx for all results on the first page only. Continue issues
     with the same revision, no output_path. Unmatched codes are review candidates, not proof of missing parts.
@@ -260,7 +314,8 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
         raise ValueError('Use offset >= 0, limit 1–200 and the initial revision for subsequent pages.')
     root = _root(folder_path)
     output = reports._output(output_path) if output_path is not None else None
-    scan = _scan(root, recursive, source)
+    rules = _field_rules(expected_title_fields, expected_frame_fields)
+    scan = _scan(root, recursive, source, field_rules=rules)
     if not scan['scan_complete']:
         return scan
     drawings, parts = scan['drawings'], scan['parts']
@@ -280,7 +335,12 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
         issue['message'] = _LABELS[issue['issue']]
     flags = Counter(i['issue'] for i in issues)
     partial = any(flags[k] for k in ('unreadable', 'hidden_table', 'table_unresolved', 'row_unresolved', 'ambiguous_columns', 'invalid_table'))
-    return {'state': 'drawing_set_partial' if partial else 'drawing_set_checked', 'folder_path': str(root),
+    audit = {}
+    if rules:
+        counts = Counter(d['field_check'] for d in drawings)
+        partial = partial or bool(counts['unresolved'])
+        audit = dict(field_check_counts=dict(counts), expected_fields=rules)
+    return {'state': 'drawing_set_partial' if partial else 'drawing_set_checked', 'folder_path': str(root), **audit,
             'source': source, 'recursive': recursive, 'scope': 'saved_direct_references_only',
             'revision': stamp, 'file_count': len(drawings), 'read_count': len(drawings)-flags['unreadable'],
             'bom_row_count': len(parts), 'match_counts': dict(Counter(p['match'] for p in parts)),

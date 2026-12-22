@@ -200,11 +200,14 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
                           expected_template_id: str | None = None, block_issues: list[str] | None = None,
                           include_catalog: StrictBool = True,
                           profile_formats: list[Literal['dxf', 'pdf', 'pdf_book']] | None = None,
-                          profile_units: Literal['mm'] | None = None, preview_id: str | None = None) -> dict:
+                          profile_units: Literal['mm'] | None = None, preview_id: str | None = None,
+                          expected_title_fields: dict[str, str] | None = None,
+                          expected_frame_fields: dict[str, str] | None = None) -> dict:
     """Preview a NEW folder of byte-identical EXBs, 图纸目录.xlsx and changes.json. Repeat with preview_id.
 
     Single-page saved drawings only. No UI edits, printing, overwrites or partial publication. Optional
     expected_template_id, required title fields (number implies unique), block_issues from check_drawing_set.
+    expected_title_fields / expected_frame_fields 必须与原字段逐格一致；空字符串要求字段存在且为空，无法核实则不交付。
     For DXF/PDF profile proofs use a complete unmodified 1–32 file generate_part_series folder without
     template, its changes.json and explicit profile_units='mm'. native_file rechecks geometry with CRX 1.1.
     series regenerates from recorded parameters OFFLINE; checks file hashes, not native EXB contents or
@@ -214,7 +217,10 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     root, output = batch._folders(folder_path, output_folder)
     formats = sorted(set(profile_formats or []))
     required = sorted(set(required_fields or []))
+    rules = drawing_set._field_rules(expected_title_fields, expected_frame_fields)
     blockers = sorted(set(block_issues or []))
+    if not rules and set(blockers) & drawing_set.FIELD_ERRORS.keys():
+        raise ValueError('字段核对需要指定 expected_title_fields 或 expected_frame_fields。')
     if not set(formats) <= {'dxf', 'pdf', 'pdf_book'} or not set(required) <= {'number', 'name', 'material'}:
         raise ValueError('Unsupported delivery format or title field.')
     if set(blockers) - (drawing_set._LABELS.keys() - {'matched', 'external', 'standard'}):
@@ -224,7 +230,7 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     if formats and (source == 'offline' or profile_units != 'mm' or recursive):
         raise ValueError('Use a single series folder, explicit mm and source series or native_file.')
     if source == 'series':
-        if not formats or naming != 'original' or required or expected_template_id is not None or blockers:
+        if not formats or naming != 'original' or required or expected_template_id is not None or blockers or rules:
             raise ValueError('Offline series proofs cannot check title fields, templates, names or BOM issues.')
         inventory = drawing_set._inventory(root, False)
         if len(inventory) > 32:
@@ -234,7 +240,7 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
         scan = dict(inventory=inventory, drawings=drawings, snapshots={}, issues=[],
                     revision=exb._revision(json.dumps(drawings, sort_keys=True).encode()))
     else:
-        scan = drawing_set._scan(root, recursive, source, keep_sheets=True)
+        scan = drawing_set._scan(root, recursive, source, keep_sheets=True, field_rules=rules)
         if not scan['scan_complete']:
             return scan
     series_revision, series = None, {}
@@ -244,7 +250,10 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
         except (OSError, ValueError, RecursionError) as exc:
             return dict(state='delivery_blocked', published=False, reason='invalid_series', detail=str(exc)[:300])
     issues = {d['file']: {} for d in scan['drawings']}
+    field_problems = {}
     for issue in scan['issues']:
+        if issue['issue'] in drawing_set.FIELD_ERRORS:
+            field_problems.setdefault(issue['file'], []).append(issue['detail'])
         counts = issues[issue['file']]
         code = issue['issue']
         counts[code] = counts.get(code, 0) + 1
@@ -268,6 +277,9 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
             row['blocked'].extend('missing_'+f for f in required if not row.get(f))
             if 'number' in required and 'duplicate_number' in row['flags']:
                 row['blocked'].append('duplicate_number')
+            if name in field_problems:
+                row['field_problems'] = field_problems[name]
+                row['blocked'].extend(sorted(drawing_set.FIELD_ERRORS.keys() & issues[name].keys()))
             row['blocked'].extend(k for k in blockers if k in issues[name] and k not in row['blocked'])
         try:
             target = batch._filename(path.name, drawing, 'ambiguous_title' in row['flags'], naming)
@@ -304,6 +316,8 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     policy = dict(source=source, recursive=recursive, naming=naming, required_fields=required,
                   expected_template_id=expected_template_id, block_issues=blockers, include_catalog=include_catalog,
                   profile_formats=formats, profile_units=profile_units, series_revision=series_revision)
+    if rules:
+        policy['expected_fields'] = rules
     plan = dict(operation='delivery', folder_path=str(root), output_folder=str(output), **policy,
                 revision=scan['revision'], drawings=rows, file_count=len(rows), issue_count=len(scan['issues']))
     if any(row['blocked'] for row in rows):

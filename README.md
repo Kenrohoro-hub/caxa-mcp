@@ -270,6 +270,21 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 }
 ```
 
+**逐格核对阶段标记和图框**：例如「核对所有图纸的阶段标记是否为空、S、D，图框登记是否清空。列出不符的文件和原值。」先按模板确认字段原名，对 `caxa_check_drawing_set` 使用：
+
+```json
+{
+  "folder_path": "<PROJECT_ROOT>/待交图",
+  "source": "native_file",
+  "expected_title_fields": {"阶段标记Ⅰ": "", "阶段标记Ⅱ": "S", "阶段标记Ⅲ": "D"},
+  "expected_frame_fields": {"登记": ""}
+}
+```
+
+`field_check_counts` 按文件统计 `matched`（相符）、`differs`（有差异）、`unresolved`（至少一格未能核实）。按区域、原名和文本精确比较，不忽略空格和大小写。最多 16 格；`""` 要求字段存在且内容为空，缺字段、重名、多块、读不到与实际内容不符分别报告。`issues` 和可选 Excel 的「待核对」列出差异。模板用“阶段标记S/A/B”时请改为实际字段名，不能直接套用示例。选择 `offline` 只能证明缓存中的值。
+
+将同样两项期望值传给 `caxa_prepare_delivery` 并指定新输出目录，可在交付前强制核对；任一不符或无法核实就停止，查看各图 `blocked` 和 `field_problems`。无需再填 `block_issues`，不修改任何字段。`source="series"` 不支持此核对。
+
 - `caxa_check_drawing_set` 要求一个明确的绝对目录，默认只检查本层。省略 `output_path` 即只读返回结果，不依赖工作簿组件。文件夹核对不会改图、改名、补图号或替用户保存。`offline` 读取显示缓存；`native_file` 通过 CRX 0.7 逐个读取已保存文件，宿主未连接、回执不确定时停止，不自动切换来源。
 - 以可见标题栏的图号为依据，不用文件名补空值。图号去除两端空白并忽略大小写，保留前导零。对照明细的代号、图号等明确列，按**直接引用**检查，不把明细序号或型号当图号。不累计跨装配层级用量。文件名不同、重复图号、名称或材料文字不同仅列作核对线索，不判断牌号是否等效。
 - `matched` 表示唯一图号匹配，仍可能有文字差异。`filename_only` 表示只有同名文件，`multiple_matches` 表示未能唯一定位，`unmatched` 只表示本次范围内没有匹配图号，不等于确认缺件。明确外购、标准件、配套来源及常见标准代号单列，不当作缺图。
@@ -575,8 +590,8 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_batch_print_pdf` | [整图打印、按幅面归档和合订](#exb-批量打印-pdf) | `folder_path`、`output_folder`、`group_by_paper`、`recursive`、`files`、`book_name`、`preview_id` |
-| `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`block_issues`、`profile_formats`、`preview_id` |
-| `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
+| `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`expected_title_fields`、`expected_frame_fields`、`block_issues`、`profile_formats`、`preview_id` |
+| `caxa_check_drawing_set` | 按标题栏、图框和明细核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`expected_title_fields`、`expected_frame_fields`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`preview_id` |
 | `caxa_inspect_native_design` | 读取磁盘 EXB 的直接圆、图框线范围、数据行及可选序号关联 | `file_path`、`include_links`、`file_revision`、`offset`、`limit` |

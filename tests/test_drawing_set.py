@@ -62,6 +62,38 @@ class SetTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'changed'):
                 self.check(offset=2, revision=result['revision'])
 
+    def test_field_checks_distinguish_exact_empty_missing_hidden_and_unreadable(self):
+        sheet = snapshot('A')
+        sheet['title'][0]['fields'].extend(dict(name='阶段标记'+n, value=v) for n, v in
+                                            [('Ⅰ', ''), ('Ⅱ', 'S'), ('Ⅲ', 'D'), ('Ⅳ', None)])
+        sheet['frame'] = [{'hidden': True, 'fields': [{'name': '登记', 'value': ''}]}]
+        (self.root/'A.exb').touch()
+        (self.root/'B.exb').touch()
+        with patch.object(sheets, '_snapshot', side_effect=[sheet, ValueError('unreadable')]):
+            result = self.check(expected_title_fields={'阶段标记Ⅰ': '', '阶段标记Ⅱ': 'S', '阶段标记Ⅲ': 'd',
+                                                       '阶段标记Ⅳ': '', '登记': ''}, expected_frame_fields={'登记': ''})
+        self.assertEqual(result['field_check_counts'], {'unresolved': 2})
+        self.assertEqual(result['issue_counts'], {'unreadable': 1, 'field_differs': 1, 'field_unreadable': 1,
+                                                  'field_missing': 2})
+        wrong, = [i for i in result['issues']['items'] if i['issue'] == 'field_differs']
+        self.assertEqual((wrong['field'], wrong['expected'], wrong['actual']), ('阶段标记Ⅲ', 'd', 'D'))
+
+    def test_duplicate_fields_and_rule_change_on_next_page(self):
+        (self.root/'A.exb').touch()
+        sheet = snapshot('A')
+        sheet['frame'] = [{'fields': [{'name': '登记', 'value': ''}]*2}]
+        with patch.object(sheets, '_snapshot', return_value=sheet):
+            first = self.check(expected_frame_fields={'登记': ''})
+            self.assertEqual(first['issue_counts'], {'field_ambiguous': 1})
+            self.assertEqual(first['state'], 'drawing_set_partial')
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                self.check(expected_frame_fields={'登记': 'x'}, revision=first['revision'], offset=1)
+            sheet['frame'] = [{'fields': []}, {'fields': [{'name': '登记', 'value': ''}]}]
+            self.assertEqual(self.check(expected_frame_fields={'登记': ''})['issue_counts'], {'field_ambiguous': 1})
+            for fields in [{}, {' ': ''}, {'图号': 'a\nb'}, {str(i): '' for i in range(17)}]:
+                with self.assertRaises(ValueError):
+                    self.check(expected_title_fields=fields)
+
     def test_nonrecursive_default_ambiguous_fields_and_read_failure(self):
         path = self.root / 'part.EXB'
         path.touch()
@@ -121,6 +153,39 @@ class SetTests(TestCase):
 
 
 class SetStdioTests(IsolatedAsyncioTestCase):
+    @skipUnless(find_spec('ezexb'), 'requires EXB reader')
+    async def test_check_and_guard_delivery_through_stdio(self):
+        sample = Path(CAXAController().caxa_path).parent.parent/'Samples/RS250_R2/RS250-1.exb'
+        if not sample.is_file():
+            self.skipTest('requires vendor RS250 drawing')
+        entry = Path(__file__).resolve().parents[1] / 'server.py'
+        with TemporaryDirectory() as tmp:
+            root, dest = Path(tmp)/'样图', Path(tmp)/'交付'
+            root.mkdir()
+            shutil.copyfile(sample, root/sample.name)
+            server = StdioServerParameters(command=sys.executable, args=['-B', '-u', str(entry)], cwd=tmp)
+            async with stdio_client(server) as streams, ClientSession(*streams) as session:
+                await session.initialize()
+                async def call(tool, **options):
+                    result = await session.call_tool(tool, {'folder_path': str(root), **options})
+                    self.assertFalse(result.isError, result.content[0].text[:300])
+                    return result.structuredContent or json.loads(result.content[0].text)
+                options = dict(expected_title_fields={'阶段标记S': '', '阶段标记A': 'S', '阶段标记B': 'D'},
+                               expected_frame_fields={'登记': ''})
+                checked = await call('caxa_check_drawing_set', **options)
+                self.assertEqual(checked['field_check_counts'], {'differs': 1})
+                self.assertEqual(checked['issue_counts']['field_differs'], 2)
+                options.update(output_folder=str(dest), include_catalog=False)
+                blocked = await call('caxa_prepare_delivery', **options)
+                self.assertEqual(blocked['state'], 'delivery_blocked')
+                self.assertFalse(dest.exists())
+                options['expected_title_fields'] = {'图纸编号': 'RS250-1', '阶段标记S': ''}
+                plan = await call('caxa_prepare_delivery', **options)
+                result = await call('caxa_prepare_delivery', preview_id=plan['preview_id'], **options)
+                self.assertEqual(result['state'], 'delivery_verified')
+                self.assertEqual((dest/sample.name).read_bytes(), sample.read_bytes())
+                self.assertEqual((root/sample.name).read_bytes(), sample.read_bytes())
+
     @skipUnless(runtime_available() and find_spec('ezexb'), 'requires spreadsheet runtime and EXB')
     async def test_real_drawing_set_and_report(self):
         root = Path(CAXAController().caxa_path).parent.parent / 'Samples' / 'RS250_R2'

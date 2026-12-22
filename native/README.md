@@ -123,6 +123,11 @@
 - 隔离验收：本机中文 CAXA 2027 x64、带进程守卫的同源 CRX 1.3、Pulse 保存框。经主 MCP stdio 预览和执行，官方 RS250-2、10、4、12 副本交错输出 A3 竖、A4 横、A3 横、A4 竖。默认分组各两张，四页合订本逐页渲染与单张相同，另一次指定已有目录按反序选两张平放。图框、尺寸、标题栏和剖面均已目视检查，输入字节与原样图一致，恢复 Pic8，测试实例正常退出。测试临时加载项已撤销。
 - 边界：非后台无窗口打印。原生 Windows 文件选择框的控件识别有测试，但本机实测用的是 Pulse；未在另一台电脑、其他语言或自定义打印界面验收。多页、加长及自定义图幅不放行。候选构建不替换日常模块；现有 1.4 便携包不含打印功能。
 
+## 服务 1.5 / 核对字段与交付检查
+
+- `caxa_check_drawing_set` 和 `caxa_prepare_delivery` 共用 `expected_title_fields` / `expected_frame_fields`，按可见块和原字段名核对，明确区分空值、内容不符、找不到、重名和无法读取。不传参数时沿用原流程。离线只核对可读取的显示缓存，读不到的当前格式图纸应改用 `native_file`，不自动混用两种来源。
+- 通过 25 项图集和交付测试。真实 MCP stdio 对官方 RS250-1 副本离线读取，检出两格阶段标记不符并拒绝交付；换用符合样图的要求后另存，核对输入与副本字节一致。此次没有启动图板，未重新验证 CRX 读取路径。
+
 ## 构建
 
 使用 2027 的 `CRX/Inc`、`CRX/Lib` 和官方 `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1`。该版本示例依赖 **MSVC v142 x64、对应的 MFC、Windows 10 SDK 与 MSBuild**。VS2019 或装齐这些组件的 [Visual Studio Build Tools 2022](https://learn.microsoft.com/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) 就能构建，不需要 VC++ 2010。绘图机不必安装编译器。
