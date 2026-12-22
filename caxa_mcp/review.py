@@ -47,7 +47,7 @@ def _serial_review(sheet):
     if len(tables) != 1 or tables[0].get('error') or tables[0].get('hidden'):
         return {'state': 'unresolved', 'reason': 'require_one_readable_visible_table'}
     table = tables[0]
-    col = sheets._columns(table['headers'])[0].get('serial')
+    col = sheets._columns(table['headers'], table['rows'])[0].get('serial')
     if col is None:
         return {'state': 'unresolved', 'reason': 'serial_column_missing_or_ambiguous'}
     rows = defaultdict(list)
@@ -134,7 +134,7 @@ def _table(tables):
     if len(tables)!=1 or tables[0].get('hidden') or tables[0].get('error'):
         return None
     h, rows = tables[0]['headers'], tables[0]['rows']
-    col = sheets._columns(h)[0].get('serial')
+    col = sheets._columns(h, rows)[0].get('serial')
     if col is None or len(set(h))!=len(h) or not all(h):
         return None
     mapped = {}

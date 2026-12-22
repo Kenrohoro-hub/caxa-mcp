@@ -38,7 +38,7 @@ def status(host, crx, names):
         build = dict(line.split(': ', 1) for line in manifest.read_text('ascii',errors='replace').splitlines() if ': ' in line)
     service = {'version': __version__, 'tool_count': len(names), 'directory': str(root),
                'executable': sys.executable, 'python': platform.python_version(),
-               'build_commit': build.get('Server commit'), 'expected_crx': '1.1',
+               'build_commit': build.get('Server commit'), 'expected_crx': '1.2',
                'manifest_consistent': (build.get('Service version') == __version__ and
                                        build.get('MCP tools') == str(len(names))) if build else None}
     packages = _packages()
@@ -72,6 +72,9 @@ def status(host, crx, names):
     add('read_saved_sheet', 'inspect_copy')
     add('fill_title', 'inspect_copy', 'fill_copy')
     add('edit_bom', 'inspect_copy', 'edit_bom_copy')
+    add('clear_fields', 'inspect_copy', 'fill_copy', 'explicit_clear')
+    add('clear_bom', 'inspect_copy', 'edit_bom_copy', 'explicit_clear')
+    add('edit_bom_code', 'inspect_copy', 'edit_bom_copy', 'inspect_design_copy', 'audit_links_copy')
     add('edit_rows', 'inspect_design_copy', 'audit_links_copy', 'edit_rows_copy')
     add('create_native_exb', 'draw_copy')
     add('draft_annotations', 'draw_copy', 'draft_annotations')

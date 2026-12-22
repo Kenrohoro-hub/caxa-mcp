@@ -54,7 +54,7 @@
 
 ## 🏗️ 架构设计 (Architecture)
 
-> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。CRX 0.7 起可填写标题栏和图框，0.8 起可修改明细表单元格，0.9 起支持明细行操作、换图框和独立圆改径。原生写入需要图板运行，但不用激活目标文档；在独立数据库中修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
+> **DXF** 可离线出图和改图。**EXB** 用 [CAXA 2027 CRX](native/README.md) 打开与读图，用 `ezexb` 做离线定位和读回核验。CRX 0.7 起可填写标题栏和图框，0.8 起可修改明细表单元格，0.9 起支持明细行操作、换图框和独立圆改径。服务 1.4 开发版配合 CRX 1.2，可[清空指定字段和批量改图号](#显式清空和整套改图号)。原生写入需要图板运行，但不用激活目标文档；在独立数据库中修改、另存并重读。不直接修改 EXB 二进制，不覆盖原件。
 
 ```mermaid
 graph TD
@@ -81,7 +81,7 @@ graph TD
 
 ## 用 CRX 新建原生 EXB（源码 1.2）
 
-使用 CAXA 2027 x64 和 [CRX 1.1 候选模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
+使用 CAXA 2027 x64 和 [CRX 1.2 候选模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
 
 `caxa_create_native_exb` 接收 `output_path`（新文件的绝对路径）和 `entities`。第一次只预览；核对内容后，原样带回 `preview_id` 才写图。例如：
 
@@ -184,7 +184,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 | 操作 | 工具及参数示例 | 限制与检查 |
 | --- | --- | --- |
 | 增行 | `caxa_edit_bom_rows`：`action="insert"`，`insert_at=2`，`values={"序号":"9","代号":"HM-9","名称":"试制件","数量":"1","材料":"Q235"}` | 位置从 1 开始。按原表头传文本，序号唯一且保留原有 `$` 前缀习惯。必填序号、名称和正数量，成对重量列可给单重，自动计算总重。不会自动画新引线。 |
-| 排序 | `caxa_edit_bom_rows`：`action="sort"`，`serial_order=["2","1","3","4","5","6","7","8"]` | 提供**全部**原始序号，每项一次；整行和原生行标识一起移动，图上编号不变，不重新编号。 |
+| 排序 | `caxa_edit_bom_rows`：`action="sort"`，`serial_order=["2","1","3","4","5","6","7","8"]` | 提供**全部**原始序号，每项一次；整行和原生行标识一起移动，图上的序号和明细中的图号均不变。 |
 | 删行 | `caxa_edit_bom_rows`：`action="delete"`，`delete_serial="9"`，`plain_2d=true` | 仅在确认是普通二维明细表后使用。通过重建表保留其他行标识，会丢弃合并及三维导入记录。不得用于关联三维数据。拒绝有引线的行、最后一行、隐藏或合并行。 |
 | 换图框 | `caxa_replace_frame_template`：`template_path` 为同幅面同方向空白 `.cfm` 绝对路径（不超过 8 MiB） | 比较图框定义中直接直线的外接范围与指纹，不凭界面图幅值判断。保留同名非空值，字段重名、已有签批值、缺失需保留的字段、引入新文字或范围变化时停止。空字段可能随模板改变，预览对照 `old_fields` 与 `new_fields`。不替换标题栏。 |
 | 改独立圆径 | `caxa_resize_native_circles`：`edits=[{"index":1,"center":[10,20,0],"old_diameter":8,"new_diameter":9}]` | 每次 1–16 个。使用本次读取的 1 起始编号、完整三维圆心和原直径，按图中单位，不四舍五入。不改块内圆、锁定、冻结或关闭图层。**不会同步修订尺寸文字、技术要求或约束**，应单独复核。 |
@@ -196,7 +196,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 例如：“把这张已保存的装配图里，序号 3 的压片数量从 1 改为 3，材料从 Al 改为铝合金。列出改动，确认后另存新 EXB，不动原图。”
 
 1. 运行 CAXA 2027 x64，[加载 CRX 0.8 或以上版本](native/README.md)。`caxa_native_status` 应包含 `edit_bom_copy`。使用 `caxa_read_bom(file_path=..., source="native_file")` 读取**磁盘上最后保存的版本**，取 `space_name`、`file_revision`、`headers` 和 `rows.items`。`file_revision` 不是用于翻页的 `revision`。
-2. 调用 `caxa_update_bom` 预览。以下为官方 HM-00 样图示例，路径及版本号需换成实际值。`row` 是整张原生表中从 1 开始的行号（`rows.offset` 加本页从 1 开始的位置），不是显示序号。`serial`、`column`、`old` 必须与原生读数逐字一致，包括 `$` 前缀、空格、空字符串。数量也传字符串。
+2. 调用 `caxa_update_bom` 预览。以下为官方 HM-00 样图示例，路径及版本号需换成实际值。`row` 是整张原生表中从 1 开始的行号（`rows.offset` 加本页从 1 开始的位置），不是显示序号。`serial` 和 `old` 须与原生读数逐字一致，包括 `$` 前缀、空格、空字符串。`column` 建议直接用 `statistics.column_roles` 中的原表头。数量也传字符串。
 
 ```json
 {
@@ -213,7 +213,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 3. 核对 `changes`，保持参数不变并加上 `preview_id` 再调用。`no_changes` 不生成副本；只有 `state="bom_verified"`、`published=true` 且 `reopened_by_crx=true` 才表示新文件已发布。成品使用宿主当前 EXB 格式，复读请用 `source="native_file"`；离线库可能不能识别图页。
 
-**限制：** 单图页，每次 1–16 格，原生请求正文最多 4000 个 UTF-8 字节。仅改可唯一识别的名称、材料、备注、数量。允许填入可读空格，不清空已有值，不改序号、代号、签批、计算列或行结构。数量的旧值须可解析，新值须为正十进制数；行内识别到已填或不可读的总计、总重、金额等列时拒改数量，不代算。重复序号、重复目标、旧值错、明显公式或关联表达式、底表与可见及可填写行数不一致均不发布。不会同步改动其他零件图，也不保证识别所有自定义公式或链接。
+**限制：** 单图页，每次 1–16 格，原生请求正文最多 4000 个 UTF-8 字节。默认可改名称、材料、备注和数量；图号另需 `allow_code_change=true`，清空文本格另需 `clear=true`（见下）。不改序号、签批、计算列或行结构。数量的旧值须可解析，新值须为正十进制数；行内识别到已填或不可读的总计、总重、金额等列时拒改数量，不代算。重复序号、重复目标、旧值错、明显公式或关联表达式、底表与可见及可填写行数不一致均不发布。不会同步改动其他零件图，也不保证识别所有自定义公式或链接。
 
 **核验范围：** 原生重开后逐格比较整表，并核对标题栏、图框、页名、页数、比例、序号对象快照和扫描图元数；这不等于完整几何、序号链接或排版核验。
 
@@ -275,8 +275,62 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 }
 ```
 
-3. 如需填写图框已有属性，另传 `frame_fields`，例如 `{"登记":"A01"}`。仅支持单图页、精确字段名、非空单行文字、最多 16 处变更，常见签批字段不代填。仅更新文字，不替换模板、不改变实际比例。源图变化、同名字段歧义、已有输出、回执不确定或重读不符时不发布。
+3. 如需填写图框已有属性，另传 `frame_fields`，例如 `{"登记":"A01"}`。单图页按精确字段名填写非空单行文字，或用专门的清空参数，合计最多 16 处。常见签批字段既不代填也不清空。仅更新文字，不替换模板、不改变实际比例。源图变化、同名字段歧义、已有输出、回执不确定或重读不符时不发布。
 4. 只有 `state="fields_verified"` 且 `published=true` 才表示成功。结果使用宿主当前 EXB 格式，旧版兼容性未验证。已检查保存后重读的标题栏、图框、图页、比例、明细表、序号快照及扫描数量，不等于全图几何、标注或视觉排版通过。原生表和离线显示层的空值与序号可能不同。
+
+### 显式清空和整套改图号
+
+使用服务 1.4 开发版。先看 `caxa_status.actions`：清空标题栏或图框需 `clear_fields.available`，清空明细文本需 `clear_bom.available`，改图号需 `edit_bom_code.available`。清空要求 CRX 1.2 的 `explicit_clear`。旧版便携包、已启动的旧 MCP 进程不会自动获得新参数。所有修改只针对已保存的单页 EXB 副本，先预览，再用原参数和 `preview_id` 确认；不要自动改用鼠标键盘。
+
+**阶段标记。** 先用 `caxa_inspect_drawing_info(source="native_file")` 确认当前模板三个字段的原名。以下例子用于 `caxa_batch_update_titleblocks`，将三格分别设为空、S、D，其他格不动：
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/原图",
+  "output_folder": "<WORKSPACE_ROOT>/SD副本",
+  "recursive": true,
+  "naming": "original",
+  "clear_title_fields": ["阶段标记Ⅰ"],
+  "title_fields": {"阶段标记Ⅱ": "S", "阶段标记Ⅲ": "D"}
+}
+```
+
+`clear_frame_fields` 同理。单图 `caxa_update_titleblock` 也支持这两个清空列表。普通赋值不能传空串或全空格。未指定的字段保持原样，已经为空的格不重复写入。字段不存在、不可读、重名、签批、重复清空、同时要求填写与清空都会阻止交付。不能把空白的 Excel 格当作清空指令。批量参数可以放在公共层或 `files` 中的单张图下。递归选图时成品仍集中在一层，同名冲突会阻止交付。
+
+**明细图号不是序号。** 例如 `序号 | 编 号 | 名  称 | 数量 | 备注`，第一列 `serial` 标识行，第二列 `code` 才是图号，第三列 `name` 是零件名称。用 `caxa_read_bom(source="native_file")` 取原始表头、页名、`file_revision` 和每行数据。`statistics.column_roles` 给出各角色的原表头。只在识别表头时忽略排版空白，不会去掉图号里的空格或前导零。若多个列名都可能是图号，不猜选。旧式样图只有“编号”且内容明确是原生 `$1` 等行序号时，该列受保护。
+
+在 `caxa_update_bom` 里设置 `allow_code_change=true` 并传入 `edits`，可按行改图号。清空名称、材料、备注或获准修改的图号时用 `clear:true` **代替** `new`，不能两者同时传。不清空数量、序号、计算列。改图号需 CRX 0.9 以上、可解析显示表和行关联，输出会额外复核全部原生行 ID、可见列及引线；不改其他图上未指定的内容。
+
+**同批改装配图和零件图。** 在 `caxa_batch_update_titleblocks` 的每张装配图下增加 `bom`，字段与 `caxa_update_bom` 的对应参数相同。每张最多 16 格明细，另可有 16 处标题栏或图框变更。以下图号映射必须来自实际需求，不按文件名推测，也不自动联动选区外的零件图：
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/原图",
+  "output_folder": "<WORKSPACE_ROOT>/改号副本",
+  "naming": "original",
+  "files": {
+    "装配.exb": {
+      "title_fields": {"图纸编号": "XB-00"},
+      "frame_fields": {"图纸编号": "XB-00"},
+      "bom": {
+        "space_name": "model",
+        "file_revision": "<从本图原生明细读取>",
+        "allow_code_change": true,
+        "edits": [
+          {"row": 1, "serial": "1", "column": "编 号", "old": "A-01", "new": "XB-01"},
+          {"row": 1, "serial": "1", "column": "备注", "old": "待确认", "clear": true}
+        ]
+      }
+    },
+    "支架.exb": {
+      "title_fields": {"图纸编号": "XB-01"},
+      "frame_fields": {"图纸编号": "XB-01"}
+    }
+  }
+}
+```
+
+确认前逐图核对 `changes` 的 `old`、`new`、`clear` 及目标行列。改图号的成品须有 `links_verified=true`。各次中间保存不发布，整批重读、逐项核对后才生成新目录。只要有一张不符就不交付半套图纸。
 
 ### 批量填写和按图号另存
 
@@ -300,9 +354,9 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 - **选图**：给出 `files` 时只处理列出的相对路径。`{}` 表示沿用公共值，逐图字段覆盖同名公共值。省略 `files` 才是目录内全部 EXB。默认只看本层；子目录用 `recursive=true` 和 `子目录/图纸.exb`。目录扫描上限与整套图纸核对相同，输出放在同一层。
 - **命名**：`number_name` 按填写后的标题栏生成 `RS250-1-机体.exb`，`number` 只用图号，`original` 保留原文件名。保留前导零；文件名里的换行标记和 Windows 非法字符替换为短横线，不改图内原文。要求的图号或图名缺失时不拿旧文件名补，不自动加序号避让重名。
-- **只改名**：省略所有填写字段，`source="auto"` 会读离线显示缓存；注意 `reader_complete` 不代表所有图元可读。新版 EXB 无法离线读取时，明确改用 `source="native_file"`。有填写要求时 `auto` 直接用 CRX 0.7；不允许用 `offline` 改字段。填写限制、格式及核验范围同单张副本。
+- **只改名**：省略所有填写字段，`source="auto"` 会读离线显示缓存；注意 `reader_complete` 不代表所有图元可读。新版 EXB 无法离线读取时，明确改用 `source="native_file"`。有填写要求时 `auto` 直接用原生读取；不允许用 `offline` 改字段。填写限制、格式及核验范围同单张副本。
 - **审核**：逐张核对 `drawings` 里的 `file`、`changes`（`old` / `new`）、`output_name`、`action` 和 `issues`。`batch_blocked` 不发放确认号，需先处理问题或明确缩小范围。`preview` 不产生交付文件。确认后用**相同参数**加返回的 `preview_id` 再调用；换图、换输出、改字段或文件内容变化都须重做预览。
-- **交付**：`fill_copy` 用 CRX 保存并重开；`byte_copy` 表示没有实际字段变化，原样复制，不转换 EXB 版本。逐份核对暂存文件和源图后，才在 Windows 一次性发布整个新目录。仅 `state="batch_verified"` 且 `published=true` 算成功。接收不确定回执时按 `request_id` 查询，不要重发。若有 `cleanup_pending` 或 `staging_cleanup_pending`，它们指向待核实的临时目录，不是交付结果。
+- **交付**：`fill_copy` 或 `edit_bom_and_fields` 用 CRX 保存并重开；`byte_copy` 表示没有实际字段变化，原样复制，不转换 EXB 版本。逐份核对暂存文件和源图后，才在 Windows 一次性发布整个新目录。仅 `state="batch_verified"` 且 `published=true` 算成功。接收不确定回执时按 `request_id` 查询，不要重发。若有 `cleanup_pending` 或 `staging_cleanup_pending`，它们指向待核实的临时目录，不是交付结果。
 
 ### 识别企业模板并对比字段
 
@@ -489,7 +543,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_apply_hole_resize` | 按预览另存新的 DXF，读回核对孔径、孔心和其他圆 | `preview_id`、`output_path` |
 | `caxa_inspect_drawing_info` | 分开读取标题栏、图框、图页、序号和明细表目录 | `file_path`、`space_name`、`source` |
 | `caxa_read_bom` | 读取明细表、按材料汇总数量、列出重复序号 | `file_path`、`source`、`table_index`、`offset`、`limit`、`revision` |
-| `caxa_update_bom` | 预览修改明细表已有单元格，另存并核对整表 | `file_path`、`output_path`、`space_name`、`file_revision`、`edits`、`preview_id` |
+| `caxa_update_bom` | 预览修改明细、改图号或清空文本格，另存并核对整表 | `file_path`、`output_path`、`space_name`、`file_revision`、`edits`、`allow_code_change`、`preview_id` |
 | `caxa_export_bom_edit_excel` | 导出可回写明细和零件图核对结果 | `folder_path`、`output_path`、`files`、`recursive` |
 | `caxa_import_bom_excel` | 预览差异、核算总重、按图号联动标题栏，确认后发布新副本和报告 | `folder_path`、`workbook_path`、`output_folder`、`files`、`recursive`、`sync_titles`、`preview_id` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
@@ -498,8 +552,8 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`block_issues`、`profile_formats`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
-| `caxa_batch_update_titleblocks` | 预览、逐图填写并按图号或原名发布整批 EXB 副本 | `folder_path`、`output_folder`、`files`、`title_fields`、`frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
-| `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |
+| `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
+| `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`preview_id` |
 | `caxa_inspect_native_design` | 读取磁盘 EXB 的直接圆、图框线范围、数据行及可选序号关联 | `file_path`、`include_links`、`file_revision`、`offset`、`limit` |
 | `caxa_edit_bom_rows` | 单页二维表增行、排序、删除无引线行 | [通用参数](#原生明细行图框模板与圆径)、`action`、`insert_at`、`values`、`serial_order`、`delete_serial`、`plain_2d` |
 | `caxa_replace_frame_template` | 试装同幅面模板并另存 | [通用参数](#原生明细行图框模板与圆径)、`template_path` |

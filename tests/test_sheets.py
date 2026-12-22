@@ -15,6 +15,29 @@ from caxa_mcp.caxa_controller import CAXAController
 
 
 class SheetTests(TestCase):
+    def test_gb_serial_and_drawing_code_are_distinct_and_raw_labels_survive(self):
+        headers = ['序号', '编 号', '名　　称', '数量', '备注', '显示']
+        rows = [['1', 'FG-001', '轴', '1', '', '1']]
+        stats = sheets._statistics(headers, rows)
+        self.assertEqual(stats['column_roles'], dict(serial='序号', code='编 号', name='名　　称',
+                                                     quantity='数量', remark='备注'))
+        self.assertEqual(sheets._columns(['编 号', '名 称', '序 号'])[0], dict(serial=2, code=0, name=1))
+        self.assertEqual(sheets._columns(['编号', '名称'], [['AX-1', '轴']])[0], dict(code=0, name=1))
+        self.assertEqual(sheets._columns(['编号', '名称'], [['$1', '轴']])[0], dict(serial=0, name=1))
+        self.assertIn('code', sheets._columns(['序号', '编号', '代号'])[1])
+        self.assertNotIn('serial', sheets._columns(['编号', '代号'], [['FG-1', 'FG-2']])[0])
+        self.assertIn('name', sheets._columns(['序号', '名称', '名 称'])[1])
+
+    def test_old_crx_refuses_explicit_clear_before_submit(self):
+        status = dict(state='ready', plugin_version='1.1', capabilities=['inspect_copy', 'fill_copy', 'edit_bom_copy'])
+        with patch.object(native, 'caxa_native_status', return_value=status), patch.object(native, '_submit') as submit:
+            for args in (dict(require_clear=True), dict(fields='model\nCT\t阶段标记Ⅰ\tF'),
+                         dict(fields='model\nC\t1\t序号\t1\t备注\t旧值', bom=True)):
+                receipt, saved = native.sheet_copy(b'data', **args)
+                self.assertEqual((receipt['reason'], receipt['required'], saved),
+                                 ('plugin_update_required', 'explicit_clear', None))
+            submit.assert_not_called()
+
     def test_grid_preserves_blanks_and_rejects_collisions_and_rotations(self):
         def text(x, value, angle=0):
             return SimpleNamespace(insertion=(x, 0), rotation=angle, contents=value)
@@ -125,6 +148,32 @@ class SheetFillTests(TestCase):
         self.assertEqual([c['old'] for c in plan['changes']], ['OLD', ''])
         return plan['preview_id']
 
+    def test_clear_and_fill_reopen_exact_values_and_keep_both_field_structures(self):
+        args = {**self.args, 'title_fields': {}, 'clear_title_fields': ['图号'], 'clear_frame_fields': ['图号']}
+        preview = sheets.caxa_update_titleblock(**args)
+        self.assertEqual([c['old'] for c in preview['changes'] if c.get('clear')], ['OLD', 'OLD'])
+        self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ValueError, 'Preview again'):
+            sheets.caxa_update_titleblock(**{**args, 'clear_frame_fields': []}, preview_id=preview['preview_id'])
+        saved = {**self.saved, 'title': [{**self.sheet['title'][0], 'value': ''}], 'frame': [
+            {**self.sheet['frame'][0], 'value': ''}, self.saved['frame'][1]]}
+        self.copy.side_effect = [(self.sheet, None), (saved, b'cleared')]
+        result = sheets.caxa_update_titleblock(**args, preview_id=preview['preview_id'])
+        self.assertTrue(result['published'])
+        self.copy.assert_called_with(b'original', 'Paper1\nCT\t图号\tOLD\nCF\t图号\tOLD\nF\t登记\t甲')
+        self.assertEqual(self.source.read_bytes(), b'original')
+
+    def test_clear_omitted_empty_conflicting_and_protected_fields(self):
+        for names in (['审核'], ['图号', '图号'], ['图号\n'], ['不存在']):
+            with self.assertRaises(ValueError):
+                sheets._field_request(self.sheet, 'Paper1', None, None, names)
+        with self.assertRaisesRegex(ValueError, 'fill and clear'):
+            sheets.caxa_update_titleblock(**self.args, clear_title_fields=['图号'])
+        self.assertEqual(sheets._field_request(self.sheet, 'Paper1', None, None, None, ['登记']), ([], 'Paper1'))
+        self.sheet['title'][0]['value'] = 'x\nT\t图号\ty'
+        with self.assertRaisesRegex(ValueError, 'multiline'):
+            sheets._field_request(self.sheet, 'Paper1', None, None, ['图号'])
+
     def test_preview_changes_only_requested_fields_and_never_overwrites(self):
         key = self.preview()
         self.copy.side_effect = [(self.sheet, None), (self.saved, b'saved')]
@@ -216,6 +265,51 @@ class BomEditTests(TestCase):
                          file_revision=sheets.exb._revision(b'original'), edits=self.edits)
         self.saved = {**self.before, 'bom': {**self.table, 'rows': [
             ['$1', 'A', '轴', '2', '40Cr', '12', '试制'], ['2', 'B', '座', '2.5', '铝', '', '']]}}
+
+    def test_clear_text_only_explicit_and_only_after_matching_old(self):
+        clear = dict(row=1, serial='$1', column='材料', old='45', clear=True)
+        changes, payload = sheets._bom_request(self.before, 'Paper1', [clear, self.edits[2]])
+        self.assertEqual(changes[0], dict(section='bom', **clear, new=''))
+        self.assertEqual(payload, 'Paper1\nC\t1\t编号\t$1\t材料\t45\n1\t编号\t$1\t备注\t\t试制')
+        for patch_data in (dict(clear=False), dict(clear=1), dict(new=''), dict(old='stale'),
+                           dict(column='数量', old='2'), dict(column='编号', old='$1'), dict(column='总计', old='12')):
+            with self.assertRaises(ValueError):
+                sheets._bom_request(self.before, 'Paper1', [{**clear, **patch_data}])
+        with self.assertRaisesRegex(ValueError, 'Unexpected bom'):
+            with patch.object(native, 'sheet_copy', return_value=(self.before, b'not-cleared')):
+                sheets._fill_verified(b'original', self.before, changes, payload)
+
+    def test_gb_number_and_name_edits_keep_serial_and_reject_ambiguous_or_changed_links(self):
+        headers = ['序号', '编 号', '名  称', '数量', '备注', '显示']
+        rows = [[str(i), f'OLD-{i}', f'件{i}', '1', '', '1'] for i in range(1, 5)]
+        self.before['bom'] = dict(headers=headers, rows=rows)
+        edits = [dict(row=i, serial=str(i), column='编号', old=f'OLD-{i}', new=f'NEW-{i}') for i in range(1, 5)]
+        edits.append(dict(row=1, serial='1', column='名称', old='件1', new='支架'))
+        args = {**self.args, 'allow_code_change': True, 'edits': edits}
+        changes, payload = sheets._bom_request(self.before, 'Paper1', edits, allow_code_change=True)
+        self.assertEqual([c['column'] for c in changes], ['编 号'] * 4 + ['名  称'])
+        self.assertIn('1\t序号\t1\t编 号\tOLD-1\tNEW-1', payload)
+        for bad in ([dict(row=1, serial='1', column='序号', old='1', new='8')],
+                    [dict(row=1, serial='1', column='显示', old='1', new='0')],
+                    [dict(edits[0], serial='OLD-1')], [edits[0], dict(edits[0], column='编 号')]):
+            with self.assertRaises(ValueError):
+                sheets._bom_request(self.before, 'Paper1', bad, allow_code_change=True)
+        with self.assertRaises(ValueError):
+            sheets._bom_request(self.before, 'Paper1', edits)
+        after = {**self.before, 'bom': dict(headers=headers, rows=[r.copy() for r in rows])}
+        for i, row in enumerate(after['bom']['rows'], 1):
+            row[1] = f'NEW-{i}'
+        after['bom']['rows'][0][2] = '支架'
+        with patch.object(native, 'sheet_copy', side_effect=[(self.before, None), (self.before, None),
+                          (after, b'wrong'), (self.before, None), (after, b'new')]), \
+                patch('caxa_mcp.design.bom_identity', side_effect=['same', 'same', 'changed', 'same', 'same']):
+            preview = sheets.caxa_update_bom(**args)
+            with self.assertRaisesRegex(ValueError, 'row IDs'):
+                sheets.caxa_update_bom(**args, preview_id=preview['preview_id'])
+            self.assertFalse(self.output.exists())
+            verified = sheets.caxa_update_bom(**args, preview_id=preview['preview_id'])
+            self.assertTrue(verified['links_verified'])
+            self.assertEqual(self.output.read_bytes(), b'new')
 
     def test_preview_then_publish_exact_native_cells_only(self):
         with patch.object(native, 'sheet_copy', side_effect=[(self.before, None), (self.before, None),

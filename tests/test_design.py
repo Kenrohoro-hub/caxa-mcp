@@ -206,6 +206,8 @@ class NativeDesignTests(TestCase):
               patch.object(sheets, '_cached_table', return_value=cached),
               patch.object(sheets, '_primitives', return_value=[Obj(kind='Text', contents='1')])):
             self.assertEqual(design._links(b'exb', self.sheet), (cached['headers'], self.links))
+            cached['headers'] = ['序 号', '名　称']
+            self.assertEqual(design._links(b'exb', self.sheet), (['序号', '名称'], self.links))
             self.sheet['callouts'] = [['2']]
             with self.assertRaisesRegex(ValueError, 'association'):
                 design._links(b'exb', self.sheet)

@@ -9,7 +9,8 @@ import re
 from threading import Lock
 from typing import Literal
 
-from typing_extensions import TypedDict
+from pydantic import StrictBool
+from typing_extensions import NotRequired, TypedDict
 
 from . import exb_workflow as exb, native
 
@@ -204,21 +205,37 @@ def caxa_inspect_drawing_info(file_path: str, space_name: str | None = None, sou
     return sheet
 
 
-def _columns(headers):
+def _header_key(text):
+    # Formatting spaces and CAXA paragraph breaks in labels are not part of the column role.
+    return re.sub(r'\s+|\\P|[\u200b\ufeff]', '', text or '').casefold()
+
+
+def _columns(headers, rows=None):
+    keys = [_header_key(h) for h in headers]
+    # 编号 is a drawing code, never the row selector when a separate 序号 exists.
+    serial = ('序号', '项号')
+    has_serial = any(k in serial for k in keys)
+    codes = ('代号', '图号', '图纸编号', '零件图号', '图样代号', '图纸代号', '零件编号', '零件代号')
+    # Legacy native tables (e.g. samples07) use 编号 alone for $-prefixed row numbers.
+    legacy = False
+    if not has_serial and keys.count('编号') == 1:
+        i = keys.index('编号')
+        pattern = r'\$?[1-9][0-9]*' if any(k in codes for k in keys) else r'\$[1-9][0-9]*'
+        legacy = bool(rows and all(r and len(r) > i and re.fullmatch(pattern, r[i] or '') for r in rows))
     aliases = {
-        'quantity': ('数量', '用量', '件数', 'qty'), 'serial': ('序号', '编号'),
+        'quantity': ('数量', '用量', '件数', 'qty'), 'serial': ('编号',) if legacy else serial,
         'material': ('材料', '材质', '材料名称'), 'unit': ('单位', '计量单位', 'unit'),
-        'code': ('代号', '图号', '图纸编号', '零件图号'), 'name': ('名称', '零件名称', '图纸名称'),
+        'code': codes if legacy else (*codes, '编号'),
+        'name': ('名称', '零件名称', '图纸名称', '零部件名称', '图样名称'),
         'origin': ('来源', '采购类型', '采购分类', '自制/外购'), 'remark': ('备注',),
     }
-    keys = [(h or '').strip().casefold() for h in headers]
     matches = {key: [i for i, h in enumerate(keys) if h in names] for key, names in aliases.items()}
     return ({k: v[0] for k, v in matches.items() if len(v) == 1},
             [k for k, v in matches.items() if len(v) > 1])
 
 
 def _statistics(headers, rows):
-    columns, ambiguous = _columns(headers)
+    columns, ambiguous = _columns(headers, rows)
     qty, serial, material, unit = (columns.get(k) for k in ('quantity', 'serial', 'material', 'unit'))
     units = {(r[unit] or '').strip() for r in rows if r is not None and unit is not None}
     mixed_units = len(units) > 1
@@ -236,7 +253,8 @@ def _statistics(headers, rows):
         total += quantity
         if material is not None:
             by_material[(row[material] or '').strip()] += quantity
-    return {'row_count': len(rows), 'quantity_column': qty, 'unresolved_quantity_rows': missing,
+    return {'column_roles': {role: headers[i] for role, i in columns.items()},
+            'row_count': len(rows), 'quantity_column': qty, 'unresolved_quantity_rows': missing,
             'units': sorted(units), 'mixed_units': mixed_units, 'ambiguous_columns': ambiguous,
             'quantity_total': str(total) if rows and not missing and comparable else None,
             'known_quantity_subtotal': str(total) if len(rows) > len(missing) and comparable else None,
@@ -250,7 +268,8 @@ def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source 
 
     Offline reconstructs cached grid text only; native reads the active paper via CRX 0.6;
     native_file reads saved bytes via CRX 0.7. Do not mix these sources. No hidden/merged part expansion
-    or purchasing authority. Follow next_offset with the same revision. Null rows are ambiguous. Quantities stay null when any value is unresolved.
+    or purchasing authority. statistics.column_roles gives the raw serial/code/name headers. With 序号,
+    编号 is the drawing code. Follow next_offset with the same revision. Unresolved quantities stay null.
     """
     sheet = _snapshot(file_path, space_name, source)
     if sheet['state'] != 'sheet_read':
@@ -279,18 +298,30 @@ def _writable_field(name):
                               ''.join(name.split()), re.I))
 
 
-def _changes(sheet, title, frame):
+def _changes(sheet, title, frame, clear_title=None, clear_frame=None):
     selected = []
-    for section, patch in [('title', title or {}), ('frame', frame or {})]:
-        for name, value in sorted(patch.items()):
-            if not _writable_field(name) or not value.strip() or any(ord(c) < 32 for c in value):
+    for section, patch, clear in [('title', title or {}, clear_title or []), ('frame', frame or {}, clear_frame or [])]:
+        if not isinstance(clear, list) or not all(isinstance(n, str) for n in clear) or len(set(clear)) != len(clear):
+            raise ValueError(f'Use a list of unique {section} field names to clear.')
+        if set(clear).intersection(patch):
+            raise ValueError(f'Cannot fill and clear the same {section} field.')
+        for name in sorted(set(patch).union(clear)):
+            clearing = name in clear
+            value = '' if clearing else patch[name]
+            if (not _writable_field(name) or not isinstance(value, str) or (not clearing and not value.strip())
+                    or any(ord(c) < 32 for c in value)):
                 raise ValueError(f'Empty, multiline or sign-off field not allowed: {name!r}')
             matches = [f for f in sheet[section] or [] if f['name'] == name]
-            if len(matches) != 1 or matches[0]['value'] is None:
+            if len(matches) != 1 or not isinstance(matches[0]['value'], str):
                 raise ValueError(f'Unknown or ambiguous {section} field: {name!r}. Use the exact template name.')
             old = matches[0]['value']
+            if clearing and any(ord(c) < 32 for c in old):
+                raise ValueError(f'Cannot clear a multiline field: {name!r}.')
             if old != value:
-                selected.append({'section': section, 'name': name, 'old': old, 'new': value})
+                change = {'section': section, 'name': name, 'old': old, 'new': value}
+                if clearing:
+                    change['clear'] = True
+                selected.append(change)
     if len(selected) > 16:
         raise ValueError('At most 16 field changes per output.')
     return selected
@@ -324,10 +355,14 @@ def _payload(space_name, lines):
     return payload
 
 
-def _field_request(before, space_name, title_fields, frame_fields):
+def _field_request(before, space_name, title_fields, frame_fields, clear_title=None, clear_frame=None):
     _check_page(before, space_name)
-    changes = _changes(before, title_fields, frame_fields)
-    lines = ['\t'.join((c['section'][0].upper(), c['name'], c['new'])) for c in changes]
+    changes = _changes(before, title_fields, frame_fields, clear_title, clear_frame)
+    lines = []
+    for c in changes:
+        prefix = c['section'][0].upper()
+        code, text = ('C' + prefix, c['old']) if c.get('clear') else (prefix, c['new'])
+        lines.append('\t'.join((code, c['name'], text)))
     return changes, _payload(space_name, lines)
 
 
@@ -337,7 +372,8 @@ class BomEdit(TypedDict):
     serial: str
     column: str
     old: str
-    new: str
+    new: NotRequired[str]
+    clear: NotRequired[StrictBool]
 
 
 _WEIGHT_PAIRS = (('单件', '总计'), ('单重', '总重'), ('单件重量', '总重量'), ('单件质量', '总质量'),
@@ -366,7 +402,7 @@ def _weight(quantity, unit):
     return value
 
 
-def _bom_request(before, space_name, edits, *, recalculate_weights=False):
+def _bom_request(before, space_name, edits, *, recalculate_weights=False, allow_code_change=False):
     _check_page(before, space_name)
     table = before.get('bom')
     if not table or not table.get('rows'):
@@ -374,12 +410,14 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False):
     if not isinstance(edits, list) or not 1 <= len(edits) <= 16:
         raise ValueError('Provide 1–16 existing BOM cells per copy.')
     headers, rows = table['headers'], table['rows']
-    columns, _ = _columns(headers)
+    columns, _ = _columns(headers, rows)
     key = columns.get('serial')
     if key is None or any(not isinstance(r, list) or len(r) != len(headers) for r in rows):
         raise ValueError('A complete native table and one unambiguous serial column are required.')
     allowed = {headers[i]: (role, i) for role, i in columns.items()
                if role in ('quantity', 'name', 'material', 'remark')}
+    if allow_code_change is True and 'code' in columns:
+        allowed[headers[columns['code']]] = ('code', columns['code'])
     weights = _weight_columns(headers) if recalculate_weights and 'quantity' in columns else None
     if weights:
         allowed[headers[weights[0]]] = ('unit_weight', weights[0])
@@ -389,21 +427,29 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False):
     serials = Counter((r[key] or '').strip().removeprefix('$').strip() for r in rows)
     changes, lines, seen = [], [], set()
     for edit in edits:
-        if not isinstance(edit, dict) or set(edit) != {'row', 'serial', 'column', 'old', 'new'}:
-            raise ValueError('Each edit needs exactly row, serial, column, old and new.')
-        n, serial, header, old, new = (edit[k] for k in ('row', 'serial', 'column', 'old', 'new'))
+        clearing = isinstance(edit, dict) and edit.get('clear') is True
+        if not isinstance(edit, dict) or set(edit) != {'row', 'serial', 'column', 'old', 'clear' if clearing else 'new'}:
+            raise ValueError('Each edit needs row, serial, column, old and either new or clear=true.')
+        n, serial, header, old = (edit[k] for k in ('row', 'serial', 'column', 'old'))
+        new = '' if clearing else edit['new']
         if type(n) is not int or not 1 <= n <= len(rows):
             raise ValueError('Row must be a 1-based native BOM row number.')
         if any(not isinstance(v, str) or any(ord(ch) < 32 for ch in v)
-               for v in (headers[key], serial, header, old, new)) or not new.strip():
+               for v in (headers[key], serial, header, old, new)) or (not clearing and not new.strip()):
             raise ValueError('Use exact single-line strings and a nonempty new value.')
         row = rows[n - 1]
         visible = serial.strip().removeprefix('$').strip()
         if not visible or serial != row[key] or serials[visible] != 1:
             raise ValueError(f'Wrong or ambiguous native serial at row {n}.')
         if header not in allowed:
+            matches = [h for h in allowed if _header_key(h) == _header_key(header)]
+            if len(matches) == 1 and not any(ord(c) < 32 for c in matches[0]):
+                header = matches[0]
+        if header not in allowed:
             raise ValueError(f'Protected, unknown or ambiguous BOM column: {header!r}.')
         role, col = allowed[header]
+        if clearing and (role not in ('name', 'material', 'remark', 'code') or recalculate_weights):
+            raise ValueError('Clear only a supported text cell through caxa_update_bom.')
         if (n, col) in seen:
             raise ValueError(f'Duplicate BOM cell at row {n}, {header!r}.')
         seen.add((n, col))
@@ -422,8 +468,11 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False):
                 raise ValueError('Row has a dependent total. Quantity change would require recalculation.')
             if weights:
                 weight_inputs.setdefault(n, row.copy())[col] = new
-        changes.append({'section': 'bom', **edit})
-        lines.append('\t'.join((str(n), headers[key], serial, header, old, new)))
+        changes.append({'section': 'bom', **edit, 'column': header, 'new': new})
+        if role == 'code':
+            changes[-1]['drawing_code'] = True
+        address = (str(n), headers[key], serial, header, old)
+        lines.append('\t'.join(('C', *address) if clearing else (*address, new)))
     for n, values in weight_inputs.items():
         unit, total = weights
         old = values[total]
@@ -460,36 +509,78 @@ def _fill_verified(data, before, changes, payload):
     return after, saved
 
 
+def _inspect_for_edit(data, edits, clear_title, clear_frame):
+    if clear_title or clear_frame or any(isinstance(e, dict) and e.get('clear') for e in edits or []):
+        return native.sheet_copy(data, bom=edits is not None, require_clear=True)[0]
+    return (native.sheet_copy(data, bom=True) if edits is not None else native.sheet_copy(data))[0]
+
+
+def _code_identity(data, sheet, changes):
+    header = next((c['column'] for c in changes if c.get('drawing_code')), None)
+    if header is None:
+        return None, None
+    from . import design
+    try:
+        return design.bom_identity(data, sheet, header), None
+    except design._ReceiptError as exc:
+        return None, exc.result
+
+
+def _write_verified(data, before, changes, job):
+    # Keep intermediate saves private. Check the final file's links against the original, not the last save.
+    steps, identity = job
+    for chunk, payload in steps:
+        if chunk:
+            before, data = _fill_verified(data, before, chunk, payload)
+            if data is None:
+                return before, None
+    if identity is not None:
+        actual, error = _code_identity(data, before, changes)
+        if error:
+            return error, None
+        if actual != identity:
+            raise ValueError('BOM row IDs, displayed columns or part-number links changed. No output published.')
+        before['links_verified'] = True
+    return before, data
+
+
 def caxa_update_titleblock(file_path: str, output_path: str, space_name: str,
                            title_fields: dict[str, str] | None = None, frame_fields: dict[str, str] | None = None,
-                           preview_id: str | None = None) -> dict:
+                           preview_id: str | None = None, clear_title_fields: list[str] | None = None,
+                           clear_frame_fields: list[str] | None = None) -> dict:
     """Preview exact EXB title/frame field changes. Repeat unchanged arguments with preview_id to create a new EXB.
 
     Requires CAXA 2027 and CRX 0.7. Uses a copy of the last saved single-page file, not unsaved UI edits.
     Read names with caxa_inspect_drawing_info(source='native_file'). No automatic field aliases, sign-off,
-    deletion or template replacement. A changed scale label does not change the drawing scale. The new file
+    field deletion or template replacement. CRX 1.2: clear_title_fields/clear_frame_fields list exact names
+    to empty, never send blank strings. Omitted fields stay unchanged. A scale label does not rescale. The file
     uses the CAXA current EXB format. Checks reopened attributes, BOM and callouts, not full geometry/rendering.
     """
-    return _update_copy(file_path, output_path, space_name, preview_id, title_fields, frame_fields)
+    return _update_copy(file_path, output_path, space_name, preview_id, title_fields, frame_fields,
+                        clear_title=clear_title_fields, clear_frame=clear_frame_fields)
 
 
 def caxa_update_bom(file_path: str, output_path: str, space_name: str, file_revision: str,
-                    edits: list[BomEdit], preview_id: str | None = None) -> dict:
+                    edits: list[BomEdit], preview_id: str | None = None, allow_code_change: StrictBool = False) -> dict:
     """Preview up to 16 existing BOM cells in a saved single-page EXB, then repeat with preview_id to publish a new EXB.
 
     Requires CAXA 2027 and CRX 0.8. First call caxa_read_bom(source='native_file'). Use its file_revision,
-    space_name, exact serial (including $), exact column and old text. Each edit: {"row":1,"serial":"$1",
+    space_name, exact serial (including $), column and exact old text. Each edit: {"row":1,"serial":"$1",
     "column":"材料","old":"HT200","new":"HT250"}. Row = offset + 1-based position. Only name, material,
-    remark and positive quantity without populated totals. No clearing, formulas, serial or drawing-number edits.
+    remark and positive quantity without populated totals by default. Use clear=true INSTEAD of new for text
+    cells (CRX 1.2). For a drawing code (including 编号 beside 序号) also set allow_code_change=true
+    (CRX 0.9+, verified leaders and displayed table). Only this BOM changes, not part files.
+    No formulas, serial edits or numeric clearing. Use statistics.column_roles from caxa_read_bom.
     Reopens and checks the whole native table and sheet metadata, not all geometry, links or rendering.
     """
     if not file_revision or not edits:
         raise ValueError('Supply file_revision from native_file and at least one BOM edit.')
-    return _update_copy(file_path, output_path, space_name, preview_id, edits=edits, file_revision=file_revision)
+    return _update_copy(file_path, output_path, space_name, preview_id, edits=edits, file_revision=file_revision,
+                        allow_code_change=allow_code_change)
 
 
 def _update_copy(file_path, output_path, space_name, preview_id, title_fields=None, frame_fields=None,
-                 *, edits=None, file_revision=None):
+                 *, edits=None, file_revision=None, clear_title=None, clear_frame=None, allow_code_change=False):
     source = exb._exb_path(file_path).resolve(strict=True)
     output = exb._output_path(output_path)
     if ':' in source.name or ':' in output.name:
@@ -500,27 +591,35 @@ def _update_copy(file_path, output_path, space_name, preview_id, title_fields=No
     revision = exb._revision(data)
     if edits is not None and file_revision != revision:
         raise ValueError('EXB file_revision changed. Read native_file again before previewing.')
-    before, _ = native.sheet_copy(data, bom=True) if edits is not None else native.sheet_copy(data)
+    before = _inspect_for_edit(data, edits, clear_title, clear_frame)
     if before['state'] != 'sheet_read':
         return {**before, 'published': False}
     if edits is not None:
-        changes, payload = _bom_request(before, space_name, edits)
+        changes, payload = _bom_request(before, space_name, edits, allow_code_change=allow_code_change)
     else:
-        changes, payload = _field_request(before, space_name, title_fields, frame_fields)
+        changes, payload = _field_request(before, space_name, title_fields, frame_fields, clear_title, clear_frame)
     plan = {'source_path': str(source), 'source_revision': revision, 'space_name': space_name,
             'output_path': str(output), 'changes': changes, 'input_scope': 'saved_file_only_not_unsaved_edits',
             'output_format': 'CAXA_CURRENT_EXB'}
     if not changes:
         return {'state': 'no_changes', 'published': False, **plan}
-    requested = [plan, edits] if edits is not None else [plan, title_fields, frame_fields]
+    identity, error = _code_identity(data, before, changes)
+    if error:
+        return error
+    if identity is not None:
+        plan['code_scope'] = 'this_bom_only_no_part_file_sync'
+    requested = ([plan, edits, allow_code_change] if edits is not None
+                 else [plan, title_fields, frame_fields, clear_title, clear_frame])
     fingerprint = exb._revision(json.dumps(requested, sort_keys=True).encode())
     if preview_id is None:
         return {'state': 'preview', 'published': False, 'preview_id': fingerprint, **plan}
     if preview_id != fingerprint:
         raise ValueError('EXB, output path or requested fields changed. Preview again. No output published.')
-    after, saved = _fill_verified(data, before, changes, payload)
+    after, saved = _write_verified(data, before, changes, ([(changes, payload)], identity))
     if saved is None:
         return {**after, 'published': False}
+    if identity is not None:
+        plan['links_verified'] = True
 
     def unchanged():
         if exb._read_bytes(source) != data or output.parent.resolve(strict=True) != output.parent:

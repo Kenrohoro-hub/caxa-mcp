@@ -1,13 +1,13 @@
 # CAXA MCP 便携版（Windows x64）
 
-服务版本和工具数见 `BUILD-INFO.txt`，插件版本 1.1。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.1。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
+服务版本和工具数见 `BUILD-INFO.txt`，插件版本 1.2。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.2。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
 
 ## 在另一台电脑上使用
 
 1. **完整解压** ZIP 到本机，例如 `D:\工具\CAXA-MCP-Portable`，保留 `runtime` 和 `crx` 目录。不要在 ZIP 内直接双击执行。
 2. **连接 Agent。** 双击 `run-app.cmd`，复制它按当前电脑路径生成的 `[mcp_servers.caxa]` 配置到 Codex 的 MCP 配置文件 `config.toml`。如果已有 `caxa` 条目，替换原条目，不要重复添加。保存后重新连接 Codex。该脚本只输出配置，不自动改设置、不启动图板。移动文件夹后重新生成配置。
 3. **按需要连接 CAXA。** 只做离线 DXF 出图、改孔或离线 EXB 查圆、读字段和统计明细时，可跳过这一步。要打开 EXB、读当前页、使用 `native_file` 或填写副本，启动 **CAXA 电子图板 2027 x64**，在「文件 → 模块管理器 → 指定文件」加载 `crx/CaxaNativeControl.crx`；已经加载旧模块时先卸载旧模块。只勾「加载」，不必设置永久自动加载。开启新的图板会话后如未加载，再加载一次。
-4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.1`。只有新版 MCP 接通后才会出现新工具。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.2`。只有新版 MCP 接通后才会出现新工具。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
 
 原生新建 EXB 需要 `draw_copy`。CRX 1.1 另支持对齐和直径尺寸、中心线和矩形剖面细线。简单轮廓可用 `caxa_inspect_native_profile` 重读；定位图可选 `source="native_file"`，不显示标注与文字。用 `caxa_create_native_exb` 先预览线、圆、弧或文字，核对后带 `preview_id` 另存，不能覆盖已有文件。
 
@@ -37,6 +37,8 @@ run-app.cmd --check
 | 批量填写并按图号另存 | `caxa_batch_update_titleblocks` 先预览，确认后整批另存到新目录。只改名可离线；改字段须加载支持 `fill_copy` 的 CRX。输出目录必须是原图目录外的新目录。 |
 | 填写单页 EXB 已有字段 | 用 `caxa_update_titleblock` 按准确字段名预览，传相同参数和 `preview_id` 才另存新文件。只基于已保存版本，不含未保存的窗口修改。必须返回 `fields_verified` 和 `published=true`，不代表全图几何已验收。 |
 | 在 EXB 中改孔、保存 | 用 `caxa_inspect_native_design` 读取已保存单页图，`caxa_resize_native_circles` 每次改 1–16 个独立圆。不会同步修改尺寸、文字或约束。原来的界面工作副本流程也保留。 |
+| 阶段标记改为空、S、D | 先原生读取实际三格名称。单图或批量填写时把第一格放进 `clear_title_fields`，第二、三格用 `title_fields` 赋值；图框可用 `clear_frame_fields`。清空需要 CRX 1.2 的 `explicit_clear`，不要传空字符串。 |
+| 修改图号，不改序号 | `caxa_read_bom(source="native_file")` 的 `statistics.column_roles` 区分序号、编 号和名 称。用 `caxa_update_bom` 的 `allow_code_change=true` 改图号；文本格可用 `clear:true` 代替 `new`。批量工具每图的 `bom` 下传 `file_revision`、`space_name`、`edits` 和改号开关，可同时改标题栏、图框和明细。一律预览、复核、另存，不自动同步未指定图纸。 |
 | 编辑明细表、换图框 | `caxa_update_bom` 修改单元格；`caxa_edit_bom_rows` 增行、排序、删除无引线的普通二维行。排序不重编号，删行会重建表，不用于三维关联表。`caxa_replace_frame_template` 只替换同幅面同方向空白 `.cfm` 图框，不替换标题栏。 |
 | 通过 Excel 批量修改 | `caxa_export_titleblocks_excel` 与 `caxa_import_titleblocks_excel` 处理标题栏；`caxa_export_bom_edit_excel` 与 `caxa_import_bom_excel` 处理明细，并可选择联动唯一配套零件图。请使用对应填写表，不要回传统计报表。 |
 

@@ -152,7 +152,7 @@ def _read_parts(sheet, drawing, parts):
         if any(row is not None and len(row) != len(headers) for row in rows):
             drawing.setdefault('table_flags', []).append((index, 'invalid_table'))
             continue
-        columns, ambiguous = sheets._columns(headers)
+        columns, ambiguous = sheets._columns(headers, rows)
         stats = sheets._statistics(headers, rows)
         missing, duplicates = set(stats['unresolved_quantity_rows']), set(stats['duplicate_serials'])
         if ambiguous:

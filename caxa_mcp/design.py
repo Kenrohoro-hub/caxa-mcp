@@ -57,7 +57,7 @@ def _serials(sheet):
     if not bom or not rows or bom['rows'] != [r['values'] for r in rows]:
         raise ValueError('Require one complete, nonempty native BOM matching the data records.')
     headers = bom['headers']
-    cols, ambiguous = sheets._columns(headers)
+    cols, ambiguous = sheets._columns(headers, bom['rows'])
     if ('serial' not in cols or ambiguous or len(set(headers)) != len(headers)
             or any(not h or not h.strip() or any(ord(c) < 32 for c in h) for h in headers)):
         raise ValueError('BOM needs unambiguous column names and one serial column.')
@@ -93,11 +93,13 @@ def _links(data, sheet):
     table = tables[0]
     cached = sheets._cached_table(table.geometry)
     headers = sheet['bom']['headers']
-    if (cached.get('error') or cached.get('unresolved') or not cached['headers']
-            or not all(h in headers for h in cached['headers']) or len(set(cached['headers'])) != len(cached['headers'])):
+    visible_keys = [sheets._header_key(h) for h in cached.get('headers') or []]
+    native_keys = [sheets._header_key(h) for h in headers]
+    if (cached.get('error') or cached.get('unresolved') or not visible_keys or not all(visible_keys)
+            or any(native_keys.count(h) != 1 for h in visible_keys) or len(set(visible_keys)) != len(visible_keys)):
         raise ValueError('Cannot resolve the displayed BOM columns or rows.')
-    indices = [headers.index(h) for h in cached['headers']]
-    col = sheets._columns(headers)[0]['serial']
+    indices = [native_keys.index(h) for h in visible_keys]
+    col = sheets._columns(headers, sheet['bom']['rows'])[0]['serial']
     if col not in indices:
         raise ValueError('The serial column is not displayed.')
     expected = [[v[i].removeprefix('$') if i == col else v[i] for i in indices] for v in sheet['bom']['rows']]
@@ -115,7 +117,17 @@ def _links(data, sheet):
                 or any(t not in ('', label, '$'+label) for t, label in zip(raw, labels))):
             raise ValueError('Unresolved or stale part-number association. No output published.')
         links.append(dict(row_ids=ids, labels=labels, leader=g.leader_points))
-    return cached['headers'], links
+    return [headers[i] for i in indices], links
+
+
+def bom_identity(data, sheet, code_header):
+    """Bind a code edit to the visible table, native row IDs and all leader associations."""
+    design, _ = _request(data)
+    sheets._check_saved(sheet, design, [])
+    headers, links = _links(data, design)
+    if code_header not in headers:
+        raise ValueError('The drawing code column is not displayed. No output published.')
+    return headers, links, [r['id'] for r in design['data_rows']]
 
 
 def caxa_inspect_native_design(file_path: str, include_links: bool = False, offset: int = 0,
@@ -222,7 +234,7 @@ def _row_edit(expected, links, action, insert_at, values, serial_order, delete_s
     rows = expected['data_rows']
     serials = _serials(expected)
     headers = expected['bom']['headers']
-    cols, _ = sheets._columns(headers)
+    cols, _ = sheets._columns(headers, expected['bom']['rows'])
     serial = cols['serial']
     if any(not sheets._writable_field(h) for h in headers):
         raise ValueError('Cannot restructure a table with sign-off columns.')

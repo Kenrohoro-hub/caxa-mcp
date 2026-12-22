@@ -323,7 +323,7 @@ std::string read_sheet(const std::wstring& path) {
 }
 
 namespace {
-struct Change { bool title; std::wstring key, value; };
+struct Change { bool title, clear; std::wstring key, value; };
 
 void apply_fields(CRxDbPaperTableRecord& page, bool title, const std::vector<Change>& changes) {
     bool needed = false;
@@ -348,7 +348,12 @@ void apply_fields(CRxDbPaperTableRecord& page, bool title, const std::vector<Cha
             }
         }
         if (at == -1) throw QueryError{"unknown_field"};
-        fields->setAttributeValue(c.value.c_str(), at);
+        if (c.clear) {
+            CxCHAR* old = nullptr;
+            fields->getAttributeValue(old, c.key.c_str());
+            if (!old || c.value != old) throw QueryError{"field_old_value_mismatch"};
+        }
+        fields->setAttributeValue(c.clear ? L"" : c.value.c_str(), at);
     }
     check(title ? page.setTitleInfo(fields.get()) : page.setFrameInfo(fields.get()), "set_sheet_fields");
 }
@@ -383,13 +388,19 @@ void apply_bom(CRxDbDatabase& db, CRxDbPaperTableRecord& page, std::wistringstre
     std::set<std::pair<int, int>> seen;
     std::wstring line;
     while (std::getline(input, line)) {
-        std::wistringstream fields(line);
+        const bool clear = line.compare(0, 2, L"C\t") == 0;
+        std::wistringstream fields(clear ? line.substr(2) : line);
         std::wstring ordinal, serialHeader, serial, header, oldValue, value;
         if (!std::getline(fields, ordinal, L'\t') || !std::getline(fields, serialHeader, L'\t') ||
             !std::getline(fields, serial, L'\t') || !std::getline(fields, header, L'\t') ||
-            !std::getline(fields, oldValue, L'\t') || !std::getline(fields, value) ||
-            serial.empty() || header.empty() || serialHeader.empty() || value.empty() ||
-            value.find(L'\t') != std::wstring::npos || seen.size() >= 16) throw QueryError{"invalid_bom_change"};
+            !std::getline(fields, oldValue, L'\t') || serial.empty() || header.empty() || serialHeader.empty() ||
+            seen.size() >= 16) throw QueryError{"invalid_bom_change"};
+        if (clear) {
+            // The explicit clear form ends at the nonempty expected old text, never a missing new value.
+            if (oldValue.empty() || !fields.eof()) throw QueryError{"invalid_bom_clear"};
+        } else if (!std::getline(fields, value) || value.empty() || value.find(L'\t') != std::wstring::npos) {
+            throw QueryError{"invalid_bom_change"};
+        }
         const int key = column(serialHeader), col = column(header);
         int row = -1;
         for (int r = 0; r < rows; ++r) {
@@ -442,12 +453,15 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload, const std::string
     std::vector<Change> changes;
     std::set<std::wstring> keys;
     while (std::getline(input, line)) {
-        auto split = line.find(L'\t', 2);
+        // CT/CF carry the expected old text. A truncated T/F assignment must never clear a field.
+        const bool clear = !line.empty() && line[0] == L'C';
+        if (clear) line.erase(0, 1);
+        const auto split = line.find(L'\t', 2);
         if (line.size() < 5 || line[1] != L'\t' || (line[0] != L'T' && line[0] != L'F') ||
             split == std::wstring::npos || split <= 2 || split+1 == line.size() ||
             line.find(L'\t', split+1) != std::wstring::npos || changes.size() >= 16 ||
             !keys.insert(line.substr(0,split)).second) throw QueryError{"invalid_field_change"};
-        changes.push_back({line[0] == L'T', line.substr(2,split-2), line.substr(split+1)});
+        changes.push_back({line[0] == L'T', clear, line.substr(2,split-2), line.substr(split+1)});
     }
     if (changes.empty()) throw QueryError{"empty_change"};
     apply_fields(*page, true, changes);

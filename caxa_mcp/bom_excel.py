@@ -48,7 +48,7 @@ def _scan(root, recursive, files):
         raw = docs[name][1]
         table = raw['bom']
         headers, original = table['headers'], table['rows'][n-1]
-        cols, _ = sheets._columns(headers)
+        cols, _ = sheets._columns(headers, table['rows'])
         weights = sheets._weight_columns(headers)
         if weights:
             cols['unit_weight'], cols['total_weight'] = weights

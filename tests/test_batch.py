@@ -33,13 +33,16 @@ class BatchFixture(TestCase):
         self.crx_mock = mock.start()
         self.addCleanup(mock.stop)
 
-    def crx(self, data, fields=None):
+    def crx(self, data, fields=None, *, require_clear=False, bom=False):
+        self.assertFalse(bom)
         sheet = copy.deepcopy(self.sheets[data.decode()[0]])
         if fields is None:
             return sheet, None
         self.writes.append(data)
         for line in fields.splitlines()[1:]:
             section, name, value = line.split('\t')
+            if section in ('CT', 'CF'):
+                section, value = section[1:], ''
             for f in sheet['title' if section == 'T' else 'frame']:
                 if f['name'] == name:
                     f['value'] = value
@@ -49,6 +52,73 @@ class BatchFixture(TestCase):
 class BatchTests(BatchFixture):
     def run_batch(self, **args):
         return batch.caxa_batch_update_titleblocks(**{**self.args, **args})
+
+    def test_stage_clear_and_fill_with_per_file_clear_and_exact_preview(self):
+        for key, value in [('A', 'F'), ('B', 'S')]:
+            self.sheets[key]['title'].extend(dict(name='阶段标记'+n, value=v) for n, v in
+                                              [('Ⅰ', value), ('Ⅱ', 'Y'), ('Ⅲ', '')])
+        self.sheets['B']['frame'][0]['value'] = '旧'
+        args = dict(title_fields={'阶段标记Ⅱ': 'S', '阶段标记Ⅲ': 'D'}, clear_title_fields=['阶段标记Ⅰ'],
+                    frame_fields=None, files={'A.exb': {}, 'B.exb': {'clear_frame_fields': ['登记']}})
+        result = self.run_batch(**args)
+        self.assertEqual(result['source'], 'native_file')
+        self.assertEqual([d['changes'][0]['old'] for d in result['drawings']], ['F', 'S'])
+        self.assertEqual(result['drawings'][1]['changes'][-1]['new'], '')
+        with self.assertRaisesRegex(ValueError, 'Preview again'):
+            self.run_batch(**{**args, 'clear_title_fields': []}, preview_id=result['preview_id'])
+        self.assertFalse(self.writes)
+        self.assertEqual(self.run_batch(**args, preview_id=result['preview_id'])['filled_count'], 2)
+
+    def test_conflicting_per_file_clear_blocks_whole_batch(self):
+        result = self.run_batch(files={'A.exb': {}, 'B.exb': {'clear_frame_fields': ['登记']}})
+        self.assertEqual(result['state'], 'batch_blocked')
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.writes)
+        with self.assertRaisesRegex(ValueError, 'native_file'):
+            self.run_batch(source='offline', frame_fields=None, clear_title_fields=['图号'])
+
+    def test_combined_gb_edits_keep_intermediate_copy_private_and_fail_as_one_batch(self):
+        self.sheets['A']['bom'] = {'headers': ['序号', '编 号', '名  称', '数量', '备注'],
+                                 'rows': [['1', 'A1', '座', '1', '旧']]}
+        bom = dict(file_revision=batch.exb._revision(b'A'), space_name='Paper1', allow_code_change=True,
+                   edits=[dict(row=1, serial='1', column='编号', old='A1', new='A2'),
+                          dict(row=1, serial='1', column='备注', old='旧', clear=True)])
+        args = dict(files={'A.exb': dict(title_fields={'图号': '装配'}, bom=bom), 'B.exb': {}})
+        calls = []
+        def crx(data, fields=None, **kw):
+            if fields is None or not kw.get('bom'):
+                return self.crx(data, fields)
+            self.assertEqual(data, b'A-saved')
+            self.assertEqual(fields, 'Paper1\n1\t序号\t1\t编 号\tA1\tA2\nC\t1\t序号\t1\t备注\t旧')
+            self.assertFalse(self.out.exists())
+            calls.append(1)
+            sheet = copy.deepcopy(self.sheets['A'])
+            sheet['title'][0]['value'] = '装配'
+            sheet['frame'][0]['value'] = '甲'
+            sheet['bom']['rows'][0][1] = 'A2'
+            if len(calls) > 1:
+                sheet['bom']['rows'][0][4] = ''
+            return sheet, b'final'
+        self.crx_mock.side_effect = crx
+        with patch('caxa_mcp.design.bom_identity', return_value=('编 号', [101])):
+            plan = self.run_batch(**args)
+            self.assertEqual(plan['state'], 'preview')
+            self.assertFalse(self.writes)
+            self.assertEqual(self.run_batch(**args, preview_id=plan['preview_id'])['state'], 'batch_failed')
+            self.assertFalse(self.out.exists())
+            result = self.run_batch(**args, preview_id=plan['preview_id'])
+            self.assertEqual(result['state'], 'batch_verified')
+            self.assertTrue(result['drawings'][0]['links_verified'])
+            self.assertEqual((self.out/'装配-端盖.exb').read_bytes(), b'final')
+            self.assertEqual((self.root/'A.exb').read_bytes(), b'A')
+
+    def test_bom_in_batch_requires_revision_before_native_writes(self):
+        bom = dict(file_revision='stale', space_name='Paper1', edits=[dict(row=1, serial='1', column='名称',
+                                                                        old='旧', new='新')])
+        result = self.run_batch(files={'A.exb': {'bom': bom}})
+        self.assertEqual(result['state'], 'batch_blocked')
+        self.crx_mock.assert_not_called()
+        self.assertFalse(self.out.exists())
 
     def test_common_and_individual_fields_use_final_name_and_keep_unchanged_bytes(self):
         files = {'A.exb': {'title_fields': {'图号': '001', '图名': '机体'}, 'frame_fields': {'登记': '乙'}},

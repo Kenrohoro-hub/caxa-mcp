@@ -7,7 +7,28 @@ import re
 import tempfile
 from typing import Any, Literal
 
+from pydantic import StrictBool
+from typing_extensions import NotRequired, TypedDict
+
 from . import drawing_set, exb_workflow as exb, native, sheets
+
+
+class BomPatch(TypedDict):
+    __pydantic_config__ = {'extra': 'forbid', 'strict': True}
+    file_revision: str
+    space_name: str
+    edits: list[sheets.BomEdit]
+    allow_code_change: NotRequired[StrictBool]
+
+
+class FilePatch(TypedDict, total=False):
+    __pydantic_config__ = {'extra': 'forbid', 'strict': True}
+    title_fields: dict[str, str]
+    frame_fields: dict[str, str]
+    clear_title_fields: list[str]
+    clear_frame_fields: list[str]
+    bom: BomPatch
+
 
 _INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])', re.I)
@@ -46,8 +67,8 @@ def _selection(root, recursive, files):
         name = key.replace('\\', '/')
         if name not in paths or name in selected:
             raise ValueError(f'Select each exact relative EXB path once: {key!r}')
-        if set(patch) - {'title_fields', 'frame_fields'}:
-            raise ValueError('Each file accepts only title_fields and frame_fields.')
+        if set(patch) - FilePatch.__annotations__.keys():
+            raise ValueError('Use only title_fields, frame_fields, clear_title_fields, clear_frame_fields or bom.')
         selected[name] = (paths[name], patch)
     if not selected:
         raise ValueError('Select at least one EXB file.')
@@ -98,6 +119,8 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
                     failure.update(receipt)
                     return failure
                 row.update(reopened_by_crx=True, request_id=receipt.get('request_id'))
+                if receipt.get('links_verified'):
+                    row['links_verified'] = True
             if stage.resolve(strict=True) != stage:
                 raise ValueError('Redirected staging directory.')
             target = stage / row['output_name']
@@ -156,28 +179,36 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
 def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
                                   title_fields: dict[str, str] | None = None,
                                   frame_fields: dict[str, str] | None = None,
-                                  files: dict[str, dict[str, dict[str, str]]] | None = None,
+                                  files: dict[str, FilePatch] | None = None,
                                   naming: Literal['number_name', 'number', 'original'] = 'number_name',
                                   recursive: bool = False, source: Literal['auto', 'offline', 'native_file'] = 'auto',
-                                  preview_id: str | None = None) -> dict[str, Any]:
+                                  preview_id: str | None = None, clear_title_fields: list[str] | None = None,
+                                  clear_frame_fields: list[str] | None = None) -> dict[str, Any]:
     """Preview a saved EXB set. Only repeat identical arguments with preview_id after reviewing every row.
 
     Use absolute paths and a NEW sibling or separate output folder. Default: all EXBs in one folder.
     files, if given, selects ONLY exact relative paths, e.g. {"A.exb":{},"B.exb":{"title_fields":{"图号":"002"}}}.
     Per-file title_fields/frame_fields override common fields. Default naming is number-name from the final title.
+    CRX 1.2: list exact names under clear_title_fields/clear_frame_fields globally or per file. Never assign
+    blank strings or both fill and clear a field. Unspecified fields are not changed.
+    For one assembly add files[path].bom with file_revision, space_name and edits from caxa_read_bom
+    (native_file). Use allow_code_change=true inside bom for 编号/代号; 序号 stays fixed. No inferred sync.
+    All title/frame/BOM edits go into the SAME verified output copy per file. No UI or Excel required.
     auto reads offline for naming only; any field request needs CAXA 2027 + CRX 0.7. No unsaved UI edits,
     sign-off, template replacement, overwrite or partial publication. Unchanged files keep their original bytes.
     """
-    return _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id)
+    return _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source,
+                      preview_id, clear_title=clear_title_fields, clear_frame=clear_frame_fields)
 
 
 def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id,
-               *, workbook=None):
+               *, workbook=None, clear_title=None, clear_frame=None):
     if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
         raise ValueError('Unsupported naming or source mode.')
     root, output = _folders(folder_path, output_folder)
     selected = _selection(root, recursive, files)
-    edit = bool(title_fields or frame_fields or any(any(p.values()) for _, p in selected.values()))
+    edit = bool(title_fields or frame_fields or clear_title or clear_frame
+                or any('bom' in p or any(p.values()) for _, p in selected.values()))
     if edit and source == 'offline':
         raise ValueError('Changing EXB fields requires native_file, not offline.')
     mode = ('native_file' if edit else 'offline') if source == 'auto' else source
@@ -193,13 +224,29 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
                 payload = None
             else:
                 data = exb._read_bytes(path)
-                before, _ = native.sheet_copy(data)
+                ct = (clear_title or []) + patch.get('clear_title_fields', [])
+                cf = (clear_frame or []) + patch.get('clear_frame_fields', [])
+                row['source_revision'] = exb._revision(data)
+                bom = patch.get('bom')
+                if 'bom' in patch and (not isinstance(bom, dict) or not bom.get('edits') or not bom.get('space_name')
+                                       or set(bom) - BomPatch.__annotations__.keys()
+                                       or bom.get('file_revision') != row['source_revision']):
+                    raise ValueError('Require matching file_revision, space_name and BOM edits from native_file.')
+                before = sheets._inspect_for_edit(data, bom['edits'] if bom else None, ct, cf)
                 if before['state'] != 'sheet_read':
                     return {**before, 'file': name, 'phase': 'inspect', 'published': False, 'scan_complete': False}
-                row['source_revision'] = exb._revision(data)
-                changes, payload = sheets._field_request(before, before['space_name'],
+                field_step = sheets._field_request(before, before['space_name'],
                     {**(title_fields or {}), **patch.get('title_fields', {})},
-                    {**(frame_fields or {}), **patch.get('frame_fields', {})})
+                    {**(frame_fields or {}), **patch.get('frame_fields', {})}, ct, cf)
+                steps = [field_step]
+                if bom:
+                    steps.append(sheets._bom_request(before, bom['space_name'], bom['edits'],
+                                                     allow_code_change=bom.get('allow_code_change', False)))
+                changes = [c for chunk, _ in steps for c in chunk]
+                identity, error = sheets._code_identity(data, before, changes)
+                if error:
+                    return {**error, 'file': name, 'scan_complete': False}
+                payload = (steps, identity)
                 if workbook is not None:
                     workbook.check_row(name, row['source_revision'], before['space_name'], changes)
                 row['changes'] = changes
@@ -207,7 +254,8 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
                 fields = [{**f, 'value': updates.get(f['name'], f['value'])} for f in before['title'] or []]
                 title, ambiguous = drawing_set._title({'title': [{'fields': fields}]})
             row.update(space_name=before['space_name'], title=title,
-                       action='fill_copy' if row['changes'] else 'byte_copy')
+                       action=('edit_bom_and_fields' if any(c['section'] == 'bom' for c in row['changes'])
+                               else 'fill_copy' if row['changes'] else 'byte_copy'))
             row['output_name'] = _filename(path.name, title, ambiguous, naming)
             names[row['output_name'].casefold()].append(row)
             jobs[name] = (path, before if row['changes'] else None, payload)
@@ -235,13 +283,14 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
         if workbook is not None:
             workbook.check_unchanged()
 
-    key = exb._revision(json.dumps([plan, source, title_fields, frame_fields, files], sort_keys=True).encode())
+    requested = [plan, source, title_fields, frame_fields, files, clear_title, clear_frame]
+    key = exb._revision(json.dumps(requested, sort_keys=True).encode())
     if preview_id is None:
         unchanged()
         return {**plan, 'state': 'preview', 'preview_id': key}
     if preview_id != key:
         raise ValueError('Drawing set, output or requested fields changed. Preview again. No output published.')
-    failure = _publish_set(output, rows, jobs, unchanged)
+    failure = _publish_set(output, rows, jobs, unchanged, writer=sheets._write_verified)
     if failure:
         return {**failure, 'phase': 'publish', 'published': False}
     return {**plan, 'state': 'batch_verified', 'published': True,

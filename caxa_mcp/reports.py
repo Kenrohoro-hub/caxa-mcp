@@ -90,7 +90,7 @@ def _number(value):
 
 def _bom_report(table, stats):
     headers, rows = table['headers'], table['rows']
-    cols, ambiguous = sheets._columns(headers)
+    cols, ambiguous = sheets._columns(headers, rows)
     unresolved = {r['row']: r['texts'] for r in table.get('unresolved', [])}
     missing = set(stats['unresolved_quantity_rows'])
     duplicate = set(stats['duplicate_serials'])

@@ -4,8 +4,8 @@
 
 ## 一次加载，按路径控制
 
-1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（源码 1.2 的 CRX 1.1），旧包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
-2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.1`（原生新建要求 `draw_copy`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
+1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（服务 1.4 开发版配套 CRX 1.2），旧版 1.0 便携包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
+2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.2`（原生新建要求 `draw_copy`，清空字段要求 `explicit_clear`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
 3. Agent 将 EXB 的完整路径传给 `caxa_open_drawing`。成功须核对 CAXA 活动文档的路径；`already_open=true` 表示复用已经打开的文档。请求 `zoom_extents` 不会在 CRX 路线上发送按键。可明确选择 `use_window=true` 使用旧窗口路线，但 CRX 不可用或结果未知时不会自动切换。
 4. Agent 调用 `caxa_native_query`，用 `expected_path` 和 `expected_space` 核对读图结果。最多扫描 4096 个图元、返回 64 个独立圆，不遍历图块；数值按图纸坐标单位。查询不切图，路径或页名不符时不返回圆数据。
 5. 如需和文件逐圆核对，调用 `caxa_native_verify_circles`，传 `file_path` 和 `caxa_inspect_exb` 查到的 `space_id`。这一步需要[可选的 `ezexb` 依赖](../README.md#原生-exb-改孔径本地开发版)。`circles_verified` 只证明路径、图纸空间和独立圆匹配，不表示标注或其他图元均已核对。
@@ -103,6 +103,13 @@
 - 三张无母版系列图实测原生读取导出 11 项；随后收紧为整套系列清单绑定，增加 `series` 离线路径和 `pdf_book`。新版经真实 MCP 在不调用图板的情况下导出 12 项，核对 41 个图元、三份原件和目录，三张单页 PDF 与先前原生结果逐字节相同，检查了合订本三页与书签。另测 A3、A4 混合页幅。新增原生清单比对的拒绝分支用受控测试覆盖，未在收紧检查后再次连接图板执行整套流程。
 - 第二个隔离图板在请求正常退出时显示 Pic8 测试副本保存提示，磁盘摘要与原样图一致。未代选保存或放弃，不强杀；进程退出及其专用临时目录清理待确认。临时加载描述已移除。
 - 待续：技术要求原生写回、完整工程图 PDF、DWG 与实际批量打印。当前 PDF 只核对系列轮廓，未向实体打印机发任务。保留单页及文字关联保护；不自动重编号、不重发未知请求。
+
+## 服务 1.4 / 明确清空与图号修改（源码 1.4.0.dev0，CRX 1.2）
+
+- [使用示例](../README.md#显式清空和整套改图号)。沿用 51 个工具和协议 2。`explicit_clear` 声明支持标题栏、图框的 `CT` / `CF` 及明细的 `C` 指令，携带预期旧值；空白赋值、没有新值的旧指令不会触发清空。普通填写仍可用旧版能力。旧版未连接时不自动切换到窗口。
+- `caxa_read_bom` 返回 `statistics.column_roles`。有“序号”时，“编 号”是图号，“名 称”是名称。按实际原生表头和旧值写入。`allow_code_change` 必须显式开启，另核对兼容副本显示、原生行 ID、明细序号和引线。多图工具允许每张各带 `bom`、版本和明确的字段变更，不自动推断图号关系。标题栏/图框和明细可分别暂存，最终只发布一份已核验成品。
+- 2026-12-22：189 项回归通过。真实 stdio MCP 接通独立 CAXA 2027，使用加测试进程加载保护的同源 1.2 模块。用 RS250-1 副本构造 79 张 F、1 张 S 和 1 张已符合要求的样本，80 张修改、1 张原样复制；独立重读 81 张，前三格均为空、S、D，图框登记为空，输入摘要未变。官方模板三格原名为“阶段标记S/A/B”，不是用户模板的罗马数字字段。
+- samples07 副本核验“编号”为旧表行序号时该列不变，改名称并清空备注。RS250 总装与 4 张零件样图在同一批次改标题栏、图框和 4 条明细代号，重读比对 33 行及引线。带空格的“序号 / 编 号 / 名 称”和“阶段标记Ⅰ/Ⅱ/Ⅲ”用自动化用例覆盖；未取得另一设备的生产原图，未将其计入实测。此次隔离实例已正常退出，活动临时样图摘要未变。仅源码与候选插件，未覆盖旧便携包或日常加载项。
 
 ## 构建
 

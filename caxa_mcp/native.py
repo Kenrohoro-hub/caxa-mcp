@@ -197,7 +197,7 @@ def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
     return receipt
 
 
-def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False,
+def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, require_clear: bool = False,
                design: str | None = None, template: bytes | None = None) -> tuple[dict, bytes | None]:
     """Use a detached database. No user file path crosses this operation's pipe boundary."""
     status = caxa_native_status()
@@ -215,6 +215,11 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False,
         raise ValueError('Only frame replacement accepts a template.')
     capabilities = status.get('capabilities', [])
     drafting = op == 'draw_copy' and any(line[:1] in ('D', 'O', 'S', 'X') for line in fields.split('\n')[1:])
+    if fields and op in ('fill_copy', 'edit_bom_copy'):
+        require_clear = any(line.startswith(('CT\t', 'CF\t', 'C\t')) for line in fields.split('\n')[1:])
+    if require_clear and 'explicit_clear' not in capabilities:
+        return {'state': 'not_started', 'reason': 'plugin_update_required', 'required': 'explicit_clear',
+                'minimum_crx': '1.2', 'plugin_version': status.get('plugin_version')}, None
     if (op not in capabilities or (bom and write_op not in capabilities)
             or (drafting and 'draft_annotations' not in capabilities)):
         return {'state': 'not_started', 'reason': 'plugin_update_required'}, None
