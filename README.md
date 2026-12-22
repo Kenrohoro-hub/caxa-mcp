@@ -128,6 +128,43 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 3. `caxa_generate_part_series(workbook_path, output_folder, template_path)` 预览每个文件及几何参数，`output_folder` 必须是不存在的新目录。可不传母版；传入时在同一份未签批单页 EXB 的独立副本上分别添加轮廓，不拉伸母版，也不自动改图号。核对后原样带回 `preview_id`。需有本机工作簿组件，实际写图另需支持 `draw_copy` 的图板。
 4. 整批通过原生重开、逐图元核对和输入复查后，一次发布目录及 `changes.json`。失败不发布部分结果；回执不明只查原 `request_id`，不要重跑。
 
+## 整套交付与轮廓合订
+
+开发版 `caxa_prepare_delivery` 先列出每份原件、交付名、复核提示、附件和阻止原因。输入、输出都传绝对路径，目标必须是输入目录以外**尚不存在**的新目录。核对全部条目后，原样重复参数并补上 `preview_id`。成功以 `state="delivery_verified"` 且 `published=true` 为准。整批复制的是已保存的 EXB 原字节，不填写字段、不改窗口、不覆盖已有文件。
+
+**整理已有工程**：例如“把这批图按图号和图名另存，图号、图名、材料都要有，明细数量无法解析或重复序号就停，先给我看清单”。
+
+```json
+{
+  "folder_path": "<PROJECT_ROOT>/待交图",
+  "output_folder": "<PROJECT_ROOT>/交付副本",
+  "source": "offline",
+  "naming": "number_name",
+  "required_fields": ["number", "name", "material"],
+  "block_issues": ["invalid_quantity", "duplicate_serial"]
+}
+```
+
+- 默认只读本层。`recursive=true` 会把子目录图纸汇入同一个输出目录；同名不覆盖也不自动加序号。上限 128 张单页 EXB、合计 256 MiB。默认保留原名，还可用 `number` 仅按图号命名。要求 `number` 时拒绝重复图号。
+- `expected_template_id` 可指定 `caxa_scan_titleblock_templates` 在同一读取模式下返回的结构指纹，只核对可读字段结构，不代表图框外观相同。`block_issues` 接受 `caxa_check_drawing_set` 的问题代码，例如 `unmatched`、`name_differs` 和 `material_differs`。未指定为阻止项的提示按图汇总，不能据此认定工程完整。离线读取依赖显示缓存；需要原生字段时改用 `native_file`，不自动混读。
+- 默认另带 `图纸目录.xlsx` 和 `changes.json`。清单列出规则、图纸源与输出摘要、附件摘要。若无本机工作簿组件可传 `include_catalog=false`，仍保留清单。预览后变更输入、规则或输出位置须重新预览；生成或复核失败不发布半套文件。
+
+**从无母版的 Excel 系列出图生成附件**：保留 `caxa_generate_part_series` 原目录内 1–32 张 EXB 和配套 `changes.json`，确认绘图单位为毫米。例如“给系列图每张出一份轮廓 DXF 和 PDF，再按目录合订成带书签的 PDF”。
+
+```json
+{
+  "folder_path": "<PROJECT_ROOT>/系列图纸",
+  "output_folder": "<PROJECT_ROOT>/系列交付",
+  "source": "series",
+  "profile_units": "mm",
+  "profile_formats": ["dxf", "pdf", "pdf_book"]
+}
+```
+
+- `series` 不需要启动 CAXA。先比对文件名、原件摘要及系列清单中的图元和参数，然后按参数重绘轮廓，**不解析 EXB 原生图页**。仅用于可信的本工具系列目录，摘要不能证明清单来源。不可指定标题栏、模板或明细规则，不改名、不递归。用 `native_file` 生成附件时，另需 CAXA 2027 + CRX 1.1 原生图元与系列逐项匹配。两种方式均不接受任意图纸或带母版的系列。
+- 三种附件可任选。DXF 以毫米重读直线、圆、圆弧；PDF 为 1:1 矢量轮廓核对页，自选 A4/A3 横竖向，超幅即停，不缩小。`pdf_book` 生成 `轮廓合订.pdf`，按原相对路径排序，逐页核对图名、页幅、笔数和书签目标，目录列出合订页码。这不是原图打印、DWG 转换或含尺寸、文字、图框的出图，也不会向打印机发送任务。
+- PDF 使用本机独立 Python（`reportlab`、`pypdf`）和 Windows 微软雅黑。默认查找已有的本机报表环境，也可为 MCP 指定 `CAXA_REPORT_PYTHON` 的 `python.exe` 绝对路径。`caxa_status.profile_pdf` 只报告程序和字体位置是否存在，实际生成时才验证组件与输出。只做 EXB 或 DXF 时不需要 PDF 组件。
+
 ## EXB 标题栏、图框与明细表（开发版）
 
 - `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。
@@ -459,6 +496,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_scan_titleblock_templates` | 按标题栏与图框字段分组、比对参照图、为各组准备导表参数 | `folder_path`、`reference_file`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
+| `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`block_issues`、`profile_formats`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏图号核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 预览、逐图填写并按图号或原名发布整批 EXB 副本 | `folder_path`、`output_folder`、`files`、`title_fields`、`frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`preview_id` |

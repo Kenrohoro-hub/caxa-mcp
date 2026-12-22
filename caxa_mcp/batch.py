@@ -77,7 +77,7 @@ def _read_unchanged(path, revision):
     return data
 
 
-def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None):
+def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, attachments=None):
     # Windows directory rename refuses even an empty destination created during verification.
     if os.name != 'nt':
         raise ValueError('Batch publication requires Windows non-replacing directory rename.')
@@ -106,14 +106,20 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None):
                 stream.write(data)
             row['output_revision'] = exb._revision(data)
         failure.pop('file')
+        extra = dict(attachments or {})
+        for name in extra:
+            _validate_name(name)
+            if Path(name).suffix.lower() not in ('.pdf', '.dxf', '.xlsx'):
+                raise ValueError('Unsupported delivery attachment.')
         if report is not None:
+            extra['changes.json'] = json.dumps({**report, 'drawings': rows}, ensure_ascii=False, indent=2).encode()
+        for name, content in extra.items():
             if stage.resolve(strict=True) != stage:
                 raise ValueError('Redirected staging directory.')
-            report_file = stage / 'changes.json'
-            report_data = json.dumps({**report, 'drawings': rows}, ensure_ascii=False, indent=2).encode()
-            with report_file.open('xb') as stream:
-                created[report_file] = os.fstat(stream.fileno())
-                stream.write(report_data)
+            target = stage / name
+            with target.open('xb') as stream:
+                created[target] = os.fstat(stream.fileno())
+                stream.write(content)
         unchanged()
         if stage.resolve(strict=True) != stage or set(stage.iterdir()) != created.keys():
             raise ValueError('Unexpected staging directory contents.')
@@ -122,9 +128,11 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None):
             if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
                     or exb._revision(exb._read_bytes(target)) != row['output_revision']):
                 raise ValueError(f'Staged copy changed: {target.name}')
-        if report is not None and (not os.path.samestat(created[report_file], report_file.lstat())
-                                   or report_file.stat().st_nlink != 1 or report_file.read_bytes() != report_data):
-            raise ValueError('Staged change report changed.')
+        for name, content in extra.items():
+            target = stage / name
+            if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
+                    or target.stat().st_size != len(content) or target.read_bytes() != content):
+                raise ValueError(f'Staged attachment changed: {name}')
         stage.rename(output)
         stage = None
         return None

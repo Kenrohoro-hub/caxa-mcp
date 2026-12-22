@@ -262,4 +262,6 @@ def caxa_inspect_native_profile(file_path: str, file_revision: str | None = None
     batch._read_unchanged(path, revision)
     return dict(state='profile_read', file_revision=revision, space_name=sheet['space_name'],
                 entity_count=len(entities), entities=entities, request_id=sheet.get('request_id'),
+                has_sheet_content=bool(sheet['title'] or sheet['frame'] or sheet['frame_lines'] is not None
+                                       or sheet['callouts'] or (sheet['bom'] and sheet['bom']['rows'])),
                 scope='direct_geometry_and_dimension_definitions_only')

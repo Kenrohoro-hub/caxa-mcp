@@ -1,11 +1,12 @@
 """Read-only installation, dependency and actual CRX capability checks."""
 import importlib.metadata
+import os
 import platform
 from pathlib import Path
 import sys
 import winreg
 
-from . import __version__, reports
+from . import __version__, delivery, reports
 
 
 def _info_component():
@@ -45,6 +46,12 @@ def status(host, crx, names):
         excel = {'runtime_found': True, 'executable': str(reports._node())}
     except RuntimeError:
         excel = {'runtime_found': False, 'reason': '缺少工作簿组件，请检查 CAXA_REPORT_NODE。'}
+    pdf = dict(font_found=(Path(os.environ.get('SystemRoot', '')) / 'Fonts/msyh.ttc').is_file(),
+               runtime_found=False, export_verified=False)
+    try:
+        pdf.update(executable=str(delivery._pdf_python()), runtime_found=True)
+    except ValueError:
+        pdf['reason'] = '请检查 CAXA_REPORT_PYTHON 和本机 PDF 组件。'
     actions = {}
     def add(action, *requirements, reader=True):
         reason = None
@@ -73,6 +80,6 @@ def status(host, crx, names):
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],
                                     'reason': excel.get('reason') or actions['offline_exb']['reason']}
-    return {**host, 'service': service, 'crx': crx, 'packages': packages, 'excel': excel,
+    return {**host, 'service': service, 'crx': crx, 'packages': packages, 'excel': excel, 'profile_pdf': pdf,
             'information_component': _info_component(), 'actions': actions,
-            'scope': '仅检查运行环境及已连接插件声明的能力，不代表图纸通过校验或 Excel 已实际导出。'}
+            'scope': '仅检查运行环境及已连接插件声明的能力，不代表图纸通过校验或 Excel、PDF 已实际导出。'}
