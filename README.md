@@ -299,11 +299,13 @@ graph TD
 
 ## Windows x64 便携包
 
-便携快照 `dist/CAXA-MCP-Portable-Windows-x64-CRX0.9-46f735f.zip` 含服务 0.3.0、38 个工具和 CRX 0.9，附 `.sha256`。CRX 0.5 历史包仅有 22 个工具。Excel 需目标机另有工作簿运行环境。
+推荐 `dist/CAXA-MCP-Portable-Windows-x64-v1.0.0-CRX0.9-694ea51.zip`（服务 1.0.0、43 个工具），附 `.sha256`。解压后运行 `check-env.cmd`，再运行 `run-app.cmd` 生成本机配置。
+
+开发前便携快照 `dist/CAXA-MCP-Portable-Windows-x64-CRX0.9-46f735f.zip` 含服务 0.3.0、38 个工具和 CRX 0.9，附 `.sha256`。CRX 0.5 历史包仅有 22 个工具。Excel 需目标机另有工作簿运行环境。
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
 
-已从含中文和空格的独立解压目录验收 MCP 启动、离线 DXF 出图和改孔，以及 CAXA 2027 中打开 EXB 并核对 41 个独立圆。该验收不包含其他电脑的安装或 EXB 原生写入。
+1.0.0 包在独立中文路径解压后通过 MCP 启动、DXF 出图与改孔、EXB 读取与复核、双图比较、定位图、多级装配和 Excel 导出。未在第二台电脑安装，也未用该便携包验收图板内原生编辑。
 
 要重新打包，在已准备 `.venv`（含 `.[exb]` 所需依赖）且装有 `uv`、PowerShell 7 的构建机上，先用[原生构建说明](native/README.md#构建)编出当前提交的 `CaxaNativeControl.crx`，再执行：
 
