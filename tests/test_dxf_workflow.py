@@ -99,7 +99,7 @@ class DxfMcpWorkflowTests(unittest.IsolatedAsyncioTestCase):
                     await client.initialize()
                     names = {tool.name for tool in (await client.list_tools()).tools}
                     self.assertEqual(names, {
-                        "caxa_analyze_assembly", "caxa_list_exb_pages", "caxa_review_exb", "caxa_compare_exb", "caxa_preview_exb",
+                        "caxa_analyze_assembly", "caxa_read_technical_requirements", "caxa_list_exb_pages", "caxa_review_exb", "caxa_compare_exb", "caxa_preview_exb",
                         "caxa_status", "caxa_launch", "caxa_create_drawing", "caxa_draw_primitives",
                         "caxa_draw_dimension", "caxa_draw_parametric_part", "caxa_open_drawing",
                         "caxa_send_command", "caxa_capture_screen", "caxa_capture_view", "caxa_export_drawing",

@@ -289,6 +289,14 @@ graph TD
 
 离线结果基于可读的图纸数据与显示缓存，检查 `reader_complete` 和诊断。当前格式解析不到页时，用原生读取；不能据此判定图中没有对象。
 
+### 技术要求提取与定位
+
+示例：“在这套 EXB 中找包含‘毛刺’的技术要求，列出原文、所在文件、图层和插入位置。”
+
+`caxa_read_technical_requirements(path, contains="毛刺")` 接受单个已保存 EXB 或工程目录的绝对路径，默认不递归。多页文件单独指定 `space_name`；目录内无法读取的文件逐一列出。只读已放到目标图页且离线场景判为可见的 `Text`，不把未插入图块里的旧文字算进去。`inline_requirements` 是标题与正文同一对象，`heading` 是单独的标题；同一匿名图块实例仅有标题和另一条可见文字时，后者标为 `block_body_candidate`，不是已证实的原生关联。`include_other_text=true` 可查普通文字，不读取属性和尺寸文字。
+
+`raw_text` 保留原始标记，`text` 按段落换行。结合文件版本、图页、`insert_path` 与 `entity_id` 定位，`position` 为图页坐标下的插入点，不是包围框。`requirements_partial` 表示读取不全，不可据零命中断言图中没有要求。翻页传原参数、`revision` 和 `texts.next_offset`。不自动改写技术要求。
+
 ### 工程增量扫描
 
 `caxa_check_drawing_set` 和 `caxa_analyze_assembly` 每次重新列出目录、读取 EXB 并校验内容。离线模式在同一个服务进程中按内容复用单页解析，`offline_cache.parsed` 是本次尝试解析数，`reused` 是复用数。改名后按新路径重新匹配，增删图纸会重算引用；改动过的工程不能沿用原翻页版本。缓存不落盘，不含 EXB 原文件；限 256 份、每份序列化字段不超过 128 KiB，失败不缓存。`native_file` 始终实时读取，Excel 发布前仍重新核对原图。
