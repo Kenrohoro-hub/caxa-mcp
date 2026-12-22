@@ -98,7 +98,7 @@ def _read_unchanged(path, revision):
     return data
 
 
-def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, attachments=None):
+def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, attachments=None, finalize=None):
     # Windows directory rename refuses even an empty destination created during verification.
     if os.name != 'nt':
         raise ValueError('Batch publication requires Windows non-replacing directory rename.')
@@ -129,20 +129,33 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
                 stream.write(data)
             row['output_revision'] = exb._revision(data)
         failure.pop('file')
-        extra = dict(attachments or {})
-        for name in extra:
+        extra = {}
+
+        def attach(name, content, *, manifest=False):
             _validate_name(name)
-            if Path(name).suffix.lower() not in ('.pdf', '.dxf', '.xlsx'):
+            if not manifest and Path(name).suffix.lower() not in ('.pdf', '.dxf', '.xlsx'):
                 raise ValueError('Unsupported delivery attachment.')
-        if report is not None:
-            extra['changes.json'] = json.dumps({**report, 'drawings': rows}, ensure_ascii=False, indent=2).encode()
-        for name, content in extra.items():
             if stage.resolve(strict=True) != stage:
                 raise ValueError('Redirected staging directory.')
             target = stage / name
             with target.open('xb') as stream:
                 created[target] = os.fstat(stream.fileno())
                 stream.write(content)
+            extra[name] = (len(content), exb._revision(content))
+
+        if finalize is not None:
+            # Verify the entire staged set before making any files visible to the caller.
+            if stage.resolve(strict=True) != stage:
+                raise ValueError('Redirected staging directory.')
+            problem = finalize(stage, attach)
+            if problem:
+                failure.update(problem, published=False)
+                return failure
+        for name, content in (attachments or {}).items():
+            attach(name, content)
+        if report is not None:
+            attach('changes.json', json.dumps({**report, 'drawings': rows}, ensure_ascii=False, indent=2).encode(),
+                   manifest=True)
         unchanged()
         if stage.resolve(strict=True) != stage or set(stage.iterdir()) != created.keys():
             raise ValueError('Unexpected staging directory contents.')
@@ -151,10 +164,10 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
             if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
                     or exb._revision(exb._read_bytes(target)) != row['output_revision']):
                 raise ValueError(f'Staged copy changed: {target.name}')
-        for name, content in extra.items():
+        for name, (size, revision) in extra.items():
             target = stage / name
             if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
-                    or target.stat().st_size != len(content) or target.read_bytes() != content):
+                    or target.stat().st_size != size or exb._revision(target.read_bytes()) != revision):
                 raise ValueError(f'Staged attachment changed: {name}')
         stage.rename(output)
         stage = None

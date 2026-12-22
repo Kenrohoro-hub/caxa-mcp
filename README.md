@@ -159,6 +159,29 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 2. 图板依次打开临时副本、显示打印与保存对话框、关闭副本并切回原图。不要同时操作图板。批量期间临时关闭驱动的自动打开 PDF 选项，原来开启时逐张恢复；图板可能记住最近的纸张和打印选项。不读取未保存改动，不写原图。
 3. 逐张检查驱动标识、页数、实际纸幅和非空白渲染；合订本逐页与单张渲染比对。全部核验通过后才开始另存。仅 `state="batch_verified"` 表示整批完成。发布途中目标变化或写入失败，`partial_publication` 列出已写出的 `published_files`。如返回 `outcome_unknown` 或 `cleanup_pending`，不要自动重打，先查原 `request_id` 和图板窗口。
 
+## 整套图号联动修改
+
+对 Agent 说：「把原图目录中的 `RS250` 前缀改为 `DEMO250`，同步图框和各级装配明细的编号，不改序号。按新图号命名，先给我逐图差异。」如果只改两张零件图，直接给出旧号和新号，工具会在指定目录内查找引用它们的装配图。
+
+请使用开发版 `caxa_renumber_drawing_set`（CAXA 2027 x64，CRX 0.9 以上），先检查 `caxa_status.actions.renumber_drawing_set.available`。读取的是**磁盘上已保存的单页 EXB**。未保存的改动、范围外的装配图、自由文字和备注不参与联动。
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/原图",
+  "output_folder": "<WORKSPACE_ROOT>/改号交付",
+  "old_prefix": "RS250",
+  "new_prefix": "DEMO250",
+  "naming": "number",
+  "include_pdf": false
+}
+```
+
+- **二选一**：使用区分大小写的字面前缀，或把两个前缀参数替换为 `"number_map": {"RS250-2": "NEW-02", "RS250-10": "NEW-10"}`。后者按完整图号匹配，不会连带修改 `RS250-20`。编号必须用字符串，保留前导零。默认查本层，`recursive=true` 包含子目录；最多 128 张、256 MiB、4096 行明细。
+- **核对预览**：用标题栏唯一的“图纸编号、图号、图样代号、图纸代号”定位。同值图框随改，缺少该格或该格为空则保持原样。明细表只改确认为图号的编号或代号列，保持序号、名称、数量、材料和引线不变。核对 `number_map`、`reference_count` 和各图 `changes`。缺号、重号、目标号已被占用、图框冲突、目标引用不唯一、疑似外购或仅文件名匹配等会阻止整批执行，查看 `problems` 和各图 `issues`，不会猜号。与本次改号无关的未匹配项不等于已核实，整套查漏请另用 `caxa_check_drawing_set`。
+- **另存新目录**：替换示例路径为绝对路径，目标须在原图树外、父目录已存在、目标目录不存在。仅在 `state="preview"` 且内容确认后，才以原参数附 `preview_id` 再调用。不同规则、文件内容、路径或选项需重新预览。`naming` 默认为 `original`，另可选 `number` 或 `number_name`。所有图纸平放在同一层，重名不覆盖，未改的文件按原字节复制。
+- **交付和回读**：`state="renumber_verified"`、`published=true`、`references_verified=true` 表示整套原生重读和内部引用核对通过；对改动过且有明细行的装配图还要看 `links_verified=true`。总有 `changes.json`，默认附 `图纸目录.xlsx`（含“改号明细”，需工作簿组件；不需要时传 `include_catalog=false`）。校验不通过不发布半套。遇到 `outcome_unknown`，只查原请求回执，不自动重发。
+- **可选整图 PDF**：`include_pdf=true` 从改号后的 EXB 打印**全套**同名 PDF，与 EXB 放在一起。需中文版 CAXA 2027、CRX 1.3 和 [PDF 组件](#exb-批量打印-pdf)，图板空闲，建议只打开独立样图。按实际图幅、极限图形、自动填满打印；若需按图幅分组、分册，可先不附 PDF，再对成品目录用 `caxa_batch_print_pdf`。原生打印会切换窗口，返回原图页后可能显示修改标记，不替用户保存或关闭活动图。
+
 ## 整套交付与轮廓合订
 
 开发版 `caxa_prepare_delivery` 先列出每份原件、交付名、复核提示、附件和阻止原因。输入、输出都传绝对路径，目标必须是输入目录以外**尚不存在**的新目录。核对全部条目后，原样重复参数并补上 `preview_id`。成功以 `state="delivery_verified"` 且 `published=true` 为准。整批复制的是已保存的 EXB 原字节，不填写字段、不改窗口、不覆盖已有文件。
@@ -325,6 +348,8 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 4. 只有 `state="fields_verified"` 且 `published=true` 才表示成功。结果使用宿主当前 EXB 格式，旧版兼容性未验证。已检查保存后重读的标题栏、图框、图页、比例、明细表、序号快照及扫描数量，不等于全图几何、标注或视觉排版通过。原生表和离线显示层的空值与序号可能不同。
 
 ### 显式清空和整套改图号
+
+以下是逐图指定字段和明细行的做法。要按新旧图号自动查找所有受影响的装配图，请用[整套图号联动修改](#整套图号联动修改)。
 
 使用服务 1.4 或更新版本。先看 `caxa_status.actions`：清空标题栏或图框需 `clear_fields.available`，清空明细文本需 `clear_bom.available`，改图号需 `edit_bom_code.available`。清空要求 CRX 1.2 的 `explicit_clear`。旧版便携包、已启动的旧 MCP 进程不会自动获得新参数。所有修改只针对已保存的单页 EXB 副本，先预览，再用原参数和 `preview_id` 确认；不要自动改用鼠标键盘。
 
@@ -602,6 +627,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_batch_print_pdf` | [整图打印、按幅面归档和合订](#exb-批量打印-pdf) | `folder_path`、`output_folder`、`group_by_paper`、`recursive`、`files`、`paper_sizes`、`book_by_paper`、`book_name`、`preview_id` |
 | `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`expected_title_fields`、`expected_frame_fields`、`block_issues`、`profile_formats`、`preview_id` |
+| `caxa_renumber_drawing_set` | [整套联动改图号](#整套图号联动修改)，含图框、装配明细编号、目录和可选整图 PDF | `folder_path`、`output_folder`、`number_map` 或 `old_prefix` + `new_prefix`、`recursive`、`naming`、`include_catalog`、`include_pdf`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏、图框和明细核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`expected_title_fields`、`expected_frame_fields`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`preview_id` |

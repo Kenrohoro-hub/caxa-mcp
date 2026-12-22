@@ -328,6 +328,14 @@ def _changes(sheet, title, frame, clear_title=None, clear_frame=None):
 
 
 def _check_saved(before, after, changes):
+    edits = [c for c in changes if c['section'] == 'bom']
+    if edits:
+        # Compare the entire reopened table against the original plus only the approved edits.
+        table = before['bom']
+        rows = [row.copy() for row in table['rows']]
+        for c in edits:
+            rows[c['row'] - 1][table['headers'].index(c['column'])] = c['new']
+        before = {**before, 'bom': {**table, 'rows': rows}}
     for key in ('space_name', 'paper_count', 'paper_scale', 'bom', 'callouts', 'callouts_truncated', 'scanned_entities'):
         if key not in before or key not in after or after[key] != before[key]:
             raise ValueError(f'Unexpected {key} after EXB reopen. No output published.')
@@ -498,13 +506,6 @@ def _fill_verified(data, before, changes, payload):
         return after, None
     if not saved or saved == data:
         raise ValueError('No changed EXB was saved. No output published.')
-    if bom:
-        # Compare the entire reopened table against the original plus only the approved edits.
-        table = before['bom']
-        rows = [row.copy() for row in table['rows']]
-        for c in changes:
-            rows[c['row'] - 1][table['headers'].index(c['column'])] = c['new']
-        before = {**before, 'bom': {**table, 'rows': rows}}
     _check_saved(before, after, changes)
     return after, saved
 
@@ -515,8 +516,13 @@ def _inspect_for_edit(data, edits, clear_title, clear_frame):
     return (native.sheet_copy(data, bom=True) if edits is not None else native.sheet_copy(data))[0]
 
 
-def _code_identity(data, sheet, changes):
+def _code_identity(data, sheet, changes, *, check_table=False):
     header = next((c['column'] for c in changes if c.get('drawing_code')), None)
+    if header is None and check_table and sheet['bom'] and sheet['bom']['rows']:
+        # Renumbering an assembly itself must also preserve its unchanged BOM links.
+        table = sheet['bom']
+        columns, _ = _columns(table['headers'], table['rows'])
+        header = table['headers'][columns['code']]
     if header is None:
         return None, None
     from . import design
@@ -535,7 +541,7 @@ def _write_verified(data, before, changes, job):
             if data is None:
                 return before, None
     if identity is not None:
-        actual, error = _code_identity(data, before, changes)
+        actual, error = _code_identity(data, before, changes, check_table=True)
         if error:
             return error, None
         if actual != identity:

@@ -42,6 +42,7 @@ run-app.cmd --check
 | 填写单页 EXB 已有字段 | 用 `caxa_update_titleblock` 按准确字段名预览，传相同参数和 `preview_id` 才另存新文件。只基于已保存版本，不含未保存的窗口修改。必须返回 `fields_verified` 和 `published=true`，不代表全图几何已验收。 |
 | 在 EXB 中改孔、保存 | 用 `caxa_inspect_native_design` 读取已保存单页图，`caxa_resize_native_circles` 每次改 1–16 个独立圆。不会同步修改尺寸、文字或约束。原来的界面工作副本流程也保留。 |
 | 阶段标记改为空、S、D | 先原生读取实际三格名称。单图或批量填写时把第一格放进 `clear_title_fields`，第二、三格用 `title_fields` 赋值；图框可用 `clear_frame_fields`。清空需要 CRX 1.2 的 `explicit_clear`，不要传空字符串。 |
+| 整套联动改图号 | `caxa_renumber_drawing_set` 传项目目录、原图树外的新目录，以及 `number_map`（旧号 → 新号）或 `old_prefix` 和 `new_prefix`。按唯一标题栏图号同步同值图框和各级装配的编号，不动序号。先核对预览，再传相同参数和 `preview_id`。仅 `renumber_verified` 且 `published=true` 才已交付。默认含目录与改号明细，缺工作簿环境可设 `include_catalog=false`。`include_pdf=true` 另附全套同名整图 PDF，打印条件见上。 |
 | 修改图号，不改序号 | `caxa_read_bom(source="native_file")` 的 `statistics.column_roles` 区分序号、编 号和名 称。用 `caxa_update_bom` 的 `allow_code_change=true` 改图号；文本格可用 `clear:true` 代替 `new`。批量工具每图的 `bom` 下传 `file_revision`、`space_name`、`edits` 和改号开关，可同时改标题栏、图框和明细。一律预览、复核、另存，不自动同步未指定图纸。 |
 | 编辑明细表、换图框 | `caxa_update_bom` 修改单元格；`caxa_edit_bom_rows` 增行、排序、删除无引线的普通二维行。排序不重编号，删行会重建表，不用于三维关联表。`caxa_replace_frame_template` 只替换同幅面同方向空白 `.cfm` 图框，不替换标题栏。 |
 | 通过 Excel 批量修改 | `caxa_export_titleblocks_excel` 与 `caxa_import_titleblocks_excel` 处理标题栏；`caxa_export_bom_edit_excel` 与 `caxa_import_bom_excel` 处理明细，并可选择联动唯一配套零件图。请使用对应填写表，不要回传统计报表。 |

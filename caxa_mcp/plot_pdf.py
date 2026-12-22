@@ -155,6 +155,18 @@ def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by
     return plan, selected
 
 
+def _stage_page(data, row, path, *, request_key='request_id'):
+    receipt, pdf = native.sheet_copy(data, design='plot_pdf_copy')
+    if receipt['state'] != 'sheet_read' or not pdf:
+        return dict(state='batch_failed', phase='print', file=row['file'], receipt=receipt)
+    if any(row[key] != value for key, value in _paper(receipt).items()):
+        raise ValueError(f"{row['file']}：实际打印图幅与预览不符。")
+    row[request_key] = receipt['request_id']
+    row['pdf_revision'] = exb._revision(pdf)
+    with path.open('xb') as stream:
+        stream.write(pdf)
+
+
 def _print(plan, selected, unchanged, python):
     rows, books = plan['drawings'], plan['books']
     published, staged = [], []
@@ -163,15 +175,10 @@ def _print(plan, selected, unchanged, python):
         for i, row in enumerate(rows):
             name = row['file']
             data = batch._read_unchanged(selected[name], row['source_revision'])
-            receipt, pdf = native.sheet_copy(data, design='plot_pdf_copy')
-            if receipt['state'] != 'sheet_read' or not pdf:
-                return {**plan, 'state': 'batch_failed', 'file': name, 'receipt': receipt, 'phase': 'print'}
-            if any(row[key] != value for key, value in _paper(receipt).items()):
-                raise ValueError(f'{name}：实际打印图幅与预览不符。')
-            row.update(request_id=receipt['request_id'], pdf_revision=exb._revision(pdf))
             path = folder / f'{i}.pdf'
-            with path.open('xb') as stream:
-                stream.write(pdf)
+            failure = _stage_page(data, row, path)
+            if failure:
+                return {**plan, **failure}
             staged.append((path, Path(row['output_path']), row['pdf_revision']))
         _verify(folder, rows, books, python)
         for i, book in enumerate(books):
