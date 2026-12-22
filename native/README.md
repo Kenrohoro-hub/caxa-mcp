@@ -79,6 +79,11 @@
 
 - **回执不明保护**：已复现运行中、回执丢失或客户端中断时误清理暂存图的问题。现在仅在确认未开始、已拒绝或操作已结束后清理。未知状态保留原请求的暂存目录，返回 `cleanup_pending`、`request_id`、`published=false`，仅查询旧回执。强制中断可能没有返回值。插件只保留最近请求，`unknown_request` 不代表未执行。独立代码审查未发现阻塞项。原生回执无法代替 MCP 另存前的完整校验，不自动发布、重发或回收未知目录。仅用受控测试模拟超时，并非故意中断真实图板。
 
+### 工程管理首批能力
+
+- `caxa_analyze_assembly` 复用目录与明细读取，按唯一图号递归计算已知末级用量，并按代号反查本根图内的引用路径。官方 S00-000 的 18 份副本以 HM-00、两台验证：遍历 20 个明细行次，8 组已知小计，10 个分支不计入，另有 6 处名称或材料差异。HM-00-02-0201 反查到 HM-00 → HM-00-02 的第 1 行。没有把整套样图标成全部通过。
+- 待续：增量扫描、技术要求批改、工程版本对比，原生参数化绘图与批量交付。保留 CRX 原有单页及文字关联保护；尚无后台独立 EXB 写入、自动重编号、全图渲染或不明回执自动续发。
+
 ## 构建
 
 使用 2027 的 `CRX/Inc`、`CRX/Lib` 和官方 `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1`。该版本示例依赖 **MSVC v142 x64、对应的 MFC、Windows 10 SDK 与 MSBuild**。VS2019 或装齐这些组件的 [Visual Studio Build Tools 2022](https://learn.microsoft.com/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) 就能构建，不需要 VC++ 2010。绘图机不必安装编译器。

@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import __version__, health, batch, bom_excel, design, drawing_set, dxf_workflow, exb_workflow, native, reports, review, locator, sheets, templates, title_excel
+from caxa_mcp import __version__, health, assembly, batch, bom_excel, design, drawing_set, dxf_workflow, exb_workflow, native, reports, review, locator, sheets, templates, title_excel
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
@@ -44,6 +44,7 @@ mcp.add_tool(reports.caxa_export_bom_excel)
 mcp.add_tool(bom_excel.caxa_export_bom_edit_excel)
 mcp.add_tool(bom_excel.caxa_import_bom_excel)
 mcp.add_tool(drawing_set.caxa_check_drawing_set)
+mcp.add_tool(assembly.caxa_analyze_assembly)
 mcp.add_tool(design.caxa_inspect_native_design)
 mcp.add_tool(design.caxa_resize_native_circles)
 mcp.add_tool(design.caxa_replace_frame_template)

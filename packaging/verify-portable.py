@@ -105,6 +105,17 @@ async def verify(args, tmp):
                 check(not response.isError and response.content[-1].type=='image' and
                       response.structuredContent['highlighted']==[120,121],str(response.content)[:250])
                 print('Review: 1 diameter note, 8 labels, comparison and MCP image verified',flush=True)
+            if 'caxa_analyze_assembly' in names:
+                assembly = working/'整机 样图'
+                assembly.mkdir()
+                for src in (args.samples/'S00-000').glob('*.exb'):
+                    shutil.copyfile(src,assembly/src.name)
+                tree=await call('caxa_analyze_assembly',folder_path=str(assembly),root_number='HM-00',
+                                machines=2,where_used='HM-00-02-0201')
+                check(tree['state']=='assembly_partial' and tree['file_count']==18 and
+                      tree['known_leaf_totals']['count']==8 and tree['excluded_branches']==10 and
+                      tree['references']['items'][0]['path']==['HM-00.exb','HM-00-02.exb'],tree)
+                print('Assembly: 18 files, 8 known groups, 10 excluded branches, reverse reference OK',flush=True)
             if args.excel:
                 xlsx=working/'明细统计.xlsx'
                 report = await call('caxa_export_bom_excel',file_path=str(hm),output_path=str(xlsx))

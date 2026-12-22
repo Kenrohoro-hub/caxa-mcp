@@ -188,25 +188,16 @@ def _workbook(drawings, parts, issues, source):
     return {'tabs': [t for t in tabs if t['rows']]}
 
 
-def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
-                           source: Literal['offline', 'native_file'] = 'offline', offset: int = 0,
-                           limit: int = 50, revision: str | None = None) -> dict:
-    """Check saved EXB title numbers and direct BOM references in one folder. No edits or renames.
-
-    Default is offline and non-recursive. native_file requires CRX 0.7. Up to 128 single-page files,
-    256 MiB and 4096 BOM rows. Optional new .xlsx for all results on the first page only. Continue issues
-    with the same revision, no output_path. Unmatched codes are review candidates, not proof of missing parts.
-    """
-    if source not in ('offline', 'native_file') or (output_path is not None and offset):
-        raise ValueError('Use saved files and specify output_path only on the first page.')
-    if offset < 0 or not 1 <= limit <= 200 or (offset and not revision):
-        raise ValueError('Use offset >= 0, limit 1–200 and the initial revision for subsequent pages.')
+def _root(folder_path):
     if not folder_path.strip() or not Path(folder_path).expanduser().is_absolute():
         raise ValueError('Choose one explicit absolute project directory.')
     root = Path(folder_path).expanduser().resolve(strict=True)
     if not root.is_dir() or root == root.parent:
         raise ValueError('Choose a project directory, not a drive root.')
-    output = reports._output(output_path) if output_path is not None else None
+    return root
+
+
+def _scan(root, recursive, source):
     inventory = _inventory(root, recursive)
     drawings, parts = [], []
     for path in inventory:
@@ -238,6 +229,29 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
     issues = _check(drawings, parts)
     stamp = exb._revision(json.dumps([str(root), recursive, source, list(inventory.values()), drawings],
                                     sort_keys=True).encode())
+    return dict(scan_complete=True, inventory=inventory, drawings=drawings, parts=parts, issues=issues, revision=stamp)
+
+
+def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
+                           source: Literal['offline', 'native_file'] = 'offline', offset: int = 0,
+                           limit: int = 50, revision: str | None = None) -> dict:
+    """Check saved EXB title numbers and direct BOM references in one folder. No edits or renames.
+
+    Default is offline and non-recursive. native_file requires CRX 0.7. Up to 128 single-page files,
+    256 MiB and 4096 BOM rows. Optional new .xlsx for all results on the first page only. Continue issues
+    with the same revision, no output_path. Unmatched codes are review candidates, not proof of missing parts.
+    """
+    if source not in ('offline', 'native_file') or (output_path is not None and offset):
+        raise ValueError('Use saved files and specify output_path only on the first page.')
+    if offset < 0 or not 1 <= limit <= 200 or (offset and not revision):
+        raise ValueError('Use offset >= 0, limit 1–200 and the initial revision for subsequent pages.')
+    root = _root(folder_path)
+    output = reports._output(output_path) if output_path is not None else None
+    scan = _scan(root, recursive, source)
+    if not scan['scan_complete']:
+        return scan
+    inventory, drawings, parts = scan['inventory'], scan['drawings'], scan['parts']
+    issues, stamp = scan['issues'], scan['revision']
     if revision is not None and revision != stamp:
         raise ValueError('Drawing set changed. Restart with a new revision.')
 
