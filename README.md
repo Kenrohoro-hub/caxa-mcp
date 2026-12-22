@@ -293,6 +293,14 @@ graph TD
 
 `caxa_check_drawing_set` 和 `caxa_analyze_assembly` 每次重新列出目录、读取 EXB 并校验内容。离线模式在同一个服务进程中按内容复用单页解析，`offline_cache.parsed` 是本次尝试解析数，`reused` 是复用数。改名后按新路径重新匹配，增删图纸会重算引用；改动过的工程不能沿用原翻页版本。缓存不落盘，不含 EXB 原文件；限 256 份、每份序列化字段不超过 128 KiB，失败不缓存。`native_file` 始终实时读取，Excel 发布前仍重新核对原图。
 
+### 工程版本比较
+
+示例：“对比旧版和新版工程目录，列出改名、材料和明细用量变化，沿两版明细表找出受影响的上级装配，另存一份变更报告。”
+
+`caxa_compare_drawing_sets(before_folder, after_folder, recursive=false, source="offline", output_path=新报告路径)` 只按唯一标题栏图号匹配；可选 `native_file`，不混用两种来源。每边沿用目录检查上限。`changes` 列图纸增删、改名或移动、标题栏、图框、比例和明细变化。明细按原样序号（含 `$`）对比，`changed_columns` 标注变化列；`other_bytes_changed` 只说明文件不同，不推断改了哪个图元。不会把改了图号的文件自动认定为改名。
+
+`impacts` 区分旧版、新版，每条从受影响的上级装配走到变更图，`links` 依次给出从 0 开始的明细表索引和从 1 开始的行号。每版最多 32 级和 8192 次引用。仅文件名匹配、重号、无法确定的明细和循环列入 `issues`，不视为确定引用；`comparison_partial` 不代表覆盖完整。三张清单按各自 `next_offset` 配合首次 `revision` 翻页。可选 Excel 只在首页指定新的 `.xlsx`，整份报告含范围、变更、影响路径及待核对项，不会覆盖文件。
+
 ### 多级装配用量与零件反查
 
 示例：“以 HM-00 为根图号，计算两台电机可确认的零件用量，反查 HM-00-02-0201 装在哪里，列出不能计入的分支。”

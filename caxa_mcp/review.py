@@ -145,7 +145,7 @@ def _table(tables):
     return h, mapped
 
 
-def _compare(left, right):
+def _compare(left, right, *, fields_only=False):
     changes, unknown = [], []
     def add(section, key, old, new):
         if old != new:
@@ -173,6 +173,8 @@ def _compare(left, right):
         if set(a[1])==set(b[1]):
             add('bom','serial_order',list(a[1]),list(b[1]))
         compare_map('bom_row',a[1],b[1])
+    if fields_only:
+        return changes, unknown
     if left['callouts'] != right['callouts']:
         changes.append(dict(section='callouts',key='display_changed',before_count=len(left['callouts']),
                             after_count=len(right['callouts'])))

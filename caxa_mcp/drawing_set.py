@@ -197,9 +197,9 @@ def _root(folder_path):
     return root
 
 
-def _scan(root, recursive, source):
+def _scan(root, recursive, source, *, keep_sheets=False):
     inventory = _inventory(root, recursive)
-    drawings, parts = [], []
+    drawings, parts, snapshots = [], [], {}
     stats = dict(parsed=0, reused=0) if source == 'offline' else None
     for path in inventory:
         d = {'file': str(path.relative_to(root)), 'flags': []}
@@ -216,6 +216,8 @@ def _scan(root, recursive, source):
         if source == 'native_file' and sheet.get('paper_count') != 1:
             d.update(flags=['unreadable'], error='多页文件须单独核对')
             continue
+        if keep_sheets:
+            snapshots[d['file']] = sheet
         title, ambiguous = _title(sheet)
         d.update(title, space_name=sheet['space_name'], table_count=len(sheet['tables']),
                  revision=sheet.get('file_revision', sheet['revision']))
@@ -230,7 +232,17 @@ def _scan(root, recursive, source):
     issues = _check(drawings, parts)
     stamp = exb._revision(json.dumps([str(root), recursive, source, list(inventory.values()), drawings],
                                     sort_keys=True).encode())
-    return dict(scan_complete=True, offline_cache=stats, inventory=inventory, drawings=drawings, parts=parts, issues=issues, revision=stamp)
+    return dict(scan_complete=True, offline_cache=stats, inventory=inventory, drawings=drawings,
+                parts=parts, issues=issues, revision=stamp, snapshots=snapshots)
+
+
+def _unchanged(root, recursive, scan, *, verify_content=False):
+    if root.resolve(strict=True) != root or _inventory(root, recursive) != scan['inventory']:
+        raise ValueError('Drawing set changed during inspection. Restart the check.')
+    if verify_content:
+        for path, d in zip(scan['inventory'], scan['drawings']):
+            if d.get('revision') and exb._revision(exb._read_bytes(path)) != d['revision']:
+                raise ValueError('Drawing changed during Excel export. No report published.')
 
 
 def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
@@ -251,18 +263,13 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
     scan = _scan(root, recursive, source)
     if not scan['scan_complete']:
         return scan
-    inventory, drawings, parts = scan['inventory'], scan['drawings'], scan['parts']
+    drawings, parts = scan['drawings'], scan['parts']
     issues, stamp = scan['issues'], scan['revision']
     if revision is not None and revision != stamp:
         raise ValueError('Drawing set changed. Restart with a new revision.')
 
     def unchanged():
-        if root.resolve(strict=True) != root or _inventory(root, recursive) != inventory:
-            raise ValueError('Drawing set changed during inspection. Restart the check.')
-        if output:
-            for path, d in zip(inventory, drawings):
-                if d.get('revision') and exb._revision(exb._read_bytes(path)) != d['revision']:
-                    raise ValueError('Drawing changed during Excel export. No report published.')
+        _unchanged(root, recursive, scan, verify_content=bool(output))
 
     if output:
         receipt = reports._save_excel(output, _workbook(drawings, parts, issues, source), unchanged)
