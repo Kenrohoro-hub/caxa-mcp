@@ -12,6 +12,12 @@ from ezdxf import colors
 from ezdxf.enums import TextEntityAlignment
 
 
+def validate_flange_pattern(outer_d, inner_d, pcd, bolt_d, count):
+    spacing = pcd / math.sqrt(2) if count == 4 else pcd * math.sin(math.pi / count)
+    if pcd + bolt_d >= outer_d or pcd - bolt_d <= inner_d or bolt_d >= spacing:
+        raise ValueError("Bolt holes must fit between the bore and rim without touching each other.")
+
+
 class CADEngine:
     """High-precision CAD drafting engine producing DXF files optimized for CAXA Draft."""
 

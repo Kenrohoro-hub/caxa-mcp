@@ -112,6 +112,10 @@ def caxa_create_native_exb(output_path: str, entities: list[dict[str, Any]], tem
     (increasing degrees, CCW), {type:text,insert:[x,y],height:h,text:plain string}. Stored units.
     No dimension or constraint updates. Publish only after native reopen and per-entity readback.
     """
+    return _create(output_path, entities, template_path, preview_id)
+
+
+def _create(output_path, entities, template_path, preview_id, part=None):
     if not Path(output_path).expanduser().is_absolute():
         raise ValueError('Choose an absolute new EXB path.')
     output = exb._output_path(output_path)
@@ -131,6 +135,8 @@ def caxa_create_native_exb(output_path: str, entities: list[dict[str, Any]], tem
         plan = dict(operation='draw_copy', output_path=str(output), template_path=str(path) if path else None,
                     template_revision=revision, retains_existing_contents=bool(path), entities=entities,
                     counts=dict(Counter(i['type'] for i in entities)), output_format='CAXA_CURRENT_EXB')
+        if part is not None:
+            plan['part'] = part
         fingerprint = exb._revision(json.dumps(plan, sort_keys=True, allow_nan=False).encode())
 
         def unchanged():

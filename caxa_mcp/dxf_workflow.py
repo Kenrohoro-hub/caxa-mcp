@@ -13,7 +13,7 @@ from uuid import uuid4
 import ezdxf
 from ezdxf import bbox, units
 
-from .cad_engine import CADEngine
+from .cad_engine import CADEngine, validate_flange_pattern
 
 Point = tuple[float, float]
 Window = tuple[Point, Point]
@@ -186,8 +186,7 @@ def generate_flange_dxf(output_path: str, part_no: str, material: str, outer_d: 
     fields = {"title": title, "part_no": part_no, "material": material, "scale": "1:1"}
     if any(not value.strip() or any(ord(ch) < 32 for ch in value) for value in fields.values()):
         raise ValueError("Title, drawing number and material must be nonempty single lines.")
-    if (pcd + bolt_d >= outer_d or pcd - bolt_d <= inner_d or bolt_d >= pcd / math.sqrt(2)):
-        raise ValueError("Bolt holes must fit between the bore and rim without touching each other.")
+    validate_flange_pattern(outer_d, inner_d, pcd, bolt_d, 4)
     sheet = CADEngine.PAPER_SIZES["A3"]
     left, bottom = sheet["margin_left"], sheet["margin_other"]
     right, top = sheet["w"] - bottom, sheet["h"] - bottom

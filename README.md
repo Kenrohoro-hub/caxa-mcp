@@ -96,6 +96,18 @@ graph TD
 
 点为二维图纸坐标，角度以度为单位，按逆时针递增；整圆用 `circle`。每次 1–64 项，编码后至多 4000 字节。可传 `template_path` 以已保存、无签批的单页 EXB 为底图追加，不是替换图框的 `.cfm`。底图、图元或路径变化须重新预览。保存后用 CRX 重新打开，核对新增图元、原有独立圆、表和框线；不检查底图所有几何或排版，不更新既有标注。不会覆盖原图或激活目标文档。回执不明时只查原请求，不重发。
 
+### 参数化 EXB 零件
+
+`caxa_generate_native_part(output_path, part_type, params, origin, template_path, preview_id)` 使用同一预览和保存流程。`origin` 默认 `[0,0]`。参数按图纸单位；下表只生成单视图轮廓，不会把 PCD 画成加工圆，不推断厚度、侧视图或孔深。可选底图不检查与既有图形的碰撞。
+
+| 零件与原点 | `params` 示例 |
+|---|---|
+| `flange` 圆心 | `{"outer_d":160,"inner_d":50,"pcd":120,"bolt_d":14,"bolt_num":8,"start_angle":22.5}` |
+| `mounting_plate` 左下角 | `{"length":200,"width":120,"corner_radius":10,"hole_margin":15,"corner_holes_d":11,"center_hole_d":50,"rows":2,"columns":3}` |
+| `stepped_shaft` 左端轴心 | `{"steps":[{"d":30,"l":40},{"d":45,"l":60},{"d":35,"l":40}],"chamfer_left":1,"chamfer_right":2}` |
+
+默认法兰 4 孔、起始角 0°，底板 2×2 孔、无中央孔和圆角，轴端不倒角。拒绝孔相切、越界、圆角干涉及吞掉轴段的倒角。若当前格式无法离线预览，用 `caxa_inspect_native_design` 读取成品，不要将离线失败解释为图纸为空。
+
 ## EXB 标题栏、图框与明细表（开发版）
 
 - `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。

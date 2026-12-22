@@ -11,6 +11,8 @@
 
 原生新建 EXB 需要 `draw_copy`。用 `caxa_create_native_exb` 先预览线、圆、弧或文字，核对后带 `preview_id` 另存，不能覆盖已有文件。
 
+`caxa_generate_native_part` 可按尺寸预览并生成法兰、圆角安装板孔阵列和阶梯轴的单视图轮廓。
+
 ## 常用命令
 
 从解压目录打开命令提示符；不需要 PowerShell。

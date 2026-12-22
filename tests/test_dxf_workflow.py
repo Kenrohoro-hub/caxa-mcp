@@ -111,6 +111,7 @@ class DxfMcpWorkflowTests(unittest.IsolatedAsyncioTestCase):
                         "caxa_check_drawing_set", "caxa_compare_drawing_sets", "caxa_batch_update_titleblocks",
                         "caxa_export_bom_edit_excel", "caxa_import_bom_excel",
                         "caxa_inspect_native_design", "caxa_edit_bom_rows", "caxa_create_native_exb",
+                        "caxa_generate_native_part",
                         "caxa_replace_frame_template", "caxa_resize_native_circles",
                         "caxa_scan_titleblock_templates", "caxa_export_titleblocks_excel", "caxa_import_titleblocks_excel",
                     })
