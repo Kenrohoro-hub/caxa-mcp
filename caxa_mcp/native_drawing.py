@@ -121,17 +121,8 @@ def _create(output_path, entities, template_path, preview_id, part=None):
     output = exb._output_path(output_path)
     batch._validate_name(output.name)
     payload, expected = _encode(entities, template_path is None)
-    path, data, revision, before = None, b'', None, None
     try:
-        if template_path is not None:
-            if not Path(template_path).expanduser().is_absolute():
-                raise ValueError('Choose an absolute saved EXB base.')
-            path, data, revision = design._source(template_path)
-            before, _ = design._request(data)
-            sheets._check_page(before, before['space_name'])
-            if any(f.get('value') and not sheets._writable_field(f.get('name'))
-                   for key in ('title', 'frame') for f in (before[key] or [])):
-                raise ValueError('Do not use a signed or protected drawing as the base.')
+        path, data, revision, before = _base(template_path)
         plan = dict(operation='draw_copy', output_path=str(output), template_path=str(path) if path else None,
                     template_revision=revision, retains_existing_contents=bool(path), entities=entities,
                     counts=dict(Counter(i['type'] for i in entities)), output_format='CAXA_CURRENT_EXB')
@@ -150,13 +141,32 @@ def _create(output_path, entities, template_path, preview_id, part=None):
             return dict(state='preview', published=False, preview_id=fingerprint, **plan)
         if preview_id != fingerprint:
             raise ValueError('Base, destination or entities changed. Preview again.')
-        after, saved = design._request(data, 'draw_copy', payload)
-        _verify(before, after, expected)
-        if not saved or saved == data:
-            raise ValueError('Missing or unchanged EXB. Nothing published.')
+        after, saved = _draw_verified(data, before, expected, payload)
         exb._publish(saved, output, unchanged)
         return dict(state='native_drawing_verified', published=True, request_id=after.get('request_id'),
                     output_revision=exb._revision(saved), space_name=after['space_name'],
                     reopened_by_crx=True, verified_entities=len(expected), full_drawing_verified=False, **plan)
     except design._ReceiptError as exc:
         return exc.result
+
+
+def _base(template_path):
+    if template_path is None:
+        return None, b'', None, None
+    if not Path(template_path).expanduser().is_absolute():
+        raise ValueError('Choose an absolute saved EXB base.')
+    path, data, revision = design._source(template_path)
+    before, _ = design._request(data)
+    sheets._check_page(before, before['space_name'])
+    if any(f.get('value') and not sheets._writable_field(f.get('name'))
+           for key in ('title', 'frame') for f in (before[key] or [])):
+        raise ValueError('Do not use a signed or protected drawing as the base.')
+    return path, data, revision, before
+
+
+def _draw_verified(data, before, expected, payload):
+    after, saved = design._request(data, 'draw_copy', payload)
+    _verify(before, after, expected)
+    if not saved or saved == data:
+        raise ValueError('Missing or unchanged EXB. Nothing published.')
+    return after, saved

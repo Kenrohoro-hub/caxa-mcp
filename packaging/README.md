@@ -13,6 +13,8 @@
 
 `caxa_generate_native_part` 可按尺寸预览并生成法兰、圆角安装板孔阵列和阶梯轴的单视图轮廓。
 
+`caxa_export_part_parameters` 创建三页示例参数表，删除不用的示例行。`caxa_generate_part_series` 先预览，再带原 `preview_id` 在新目录内生成 1–32 份图，允许指定一张未签批的单页 EXB 母版；需要下述工作簿组件。
+
 ## 常用命令
 
 从解压目录打开命令提示符；不需要 PowerShell。

@@ -108,6 +108,13 @@ graph TD
 
 默认法兰 4 孔、起始角 0°，底板 2×2 孔、无中央孔和圆角，轴端不倒角。拒绝孔相切、越界、圆角干涉及吞掉轴段的倒角。若当前格式无法离线预览，用 `caxa_inspect_native_design` 读取成品，不要将离线失败解释为图纸为空。
 
+### 用 Excel 生成一组 EXB
+
+1. `caxa_export_part_parameters(output_path)` 在新 `.xlsx` 中生成法兰、安装板和阶梯轴三张表，每张一行示例。修改示例或复制行；删除不需要的页或示例行，**留下的每行都会出图**。保留表头和顺序。文件名不带路径和扩展名，所有页合计 1–32 个不重名的输出。
+2. 使用实际图纸单位。法兰原点为圆心，安装板为左下角，轴为左端轴心。轴段按 `30×40；45×60；35×40` 填写（直径×长度），不使用公式、宏或外链。输入值为字面数字或十进制文本，示例值不是推荐设计参数。
+3. `caxa_generate_part_series(workbook_path, output_folder, template_path)` 预览每个文件及几何参数，`output_folder` 必须是不存在的新目录。可不传母版；传入时在同一份未签批单页 EXB 的独立副本上分别添加轮廓，不拉伸母版，也不自动改图号。核对后原样带回 `preview_id`。需有本机工作簿组件，实际写图另需支持 `draw_copy` 的图板。
+4. 整批通过原生重开、逐图元核对和输入复查后，一次发布目录及 `changes.json`。失败不发布部分结果；回执不明只查原 `request_id`，不要重跑。
+
 ## EXB 标题栏、图框与明细表（开发版）
 
 - `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。

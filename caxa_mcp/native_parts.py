@@ -108,13 +108,17 @@ def caxa_generate_native_part(output_path: str, part_type: Literal['flange', 'mo
     optional chamfer_left=0, chamfer_right=0. Single-page EXB base optional. Never overwrites or edits UI.
     """
     origin = [0, 0] if origin is None else origin
+    entities = _profile(part_type, params, origin)
+    part = dict(part_type=part_type, params=params, origin=origin, view='profile')
+    return drawing._create(output_path, entities, template_path, preview_id, part=part)
+
+
+def _profile(part_type, params, origin):
     x, y, _ = drawing._point(origin)
     builder = {'flange': _flange, 'mounting_plate': _plate, 'stepped_shaft': _shaft}.get(part_type)
     if builder is None:
         raise ValueError('Unknown native part type.')
     try:
-        entities = builder(x, y, **params)
+        return builder(x, y, **params)
     except TypeError as exc:
         raise ValueError(f'Check required and optional {part_type} parameters: {exc}') from exc
-    part = dict(part_type=part_type, params=params, origin=origin, view='profile')
-    return drawing._create(output_path, entities, template_path, preview_id, part=part)

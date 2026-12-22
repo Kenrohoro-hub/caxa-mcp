@@ -88,7 +88,10 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None):
         for row in rows:
             failure['file'] = row['file']
             path, before, payload = jobs[row['file']]
-            data = _read_unchanged(path, row['source_revision'])
+            if path is None and row['source_revision'] is None and before is None and writer and row['changes']:
+                data = b''  # A new drawing has no source file; the writer must reopen and verify it.
+            else:
+                data = _read_unchanged(path, row['source_revision'])
             if row['changes']:
                 receipt, data = (writer or sheets._fill_verified)(data, before, row['changes'], payload)
                 if data is None:

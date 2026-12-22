@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import __version__, health, assembly, batch, bom_excel, design, drawing_set, dxf_workflow, exb_workflow, native, native_drawing, native_parts, project_diff, reports, requirements, review, locator, sheets, templates, title_excel
+from caxa_mcp import __version__, health, assembly, batch, bom_excel, design, drawing_set, dxf_workflow, exb_workflow, native, native_drawing, native_parts, part_series, project_diff, reports, requirements, review, locator, sheets, templates, title_excel
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
@@ -49,6 +49,8 @@ mcp.add_tool(project_diff.caxa_compare_drawing_sets)
 mcp.add_tool(assembly.caxa_analyze_assembly)
 mcp.add_tool(native_drawing.caxa_create_native_exb)
 mcp.add_tool(native_parts.caxa_generate_native_part)
+mcp.add_tool(part_series.caxa_export_part_parameters)
+mcp.add_tool(part_series.caxa_generate_part_series)
 mcp.add_tool(design.caxa_inspect_native_design)
 mcp.add_tool(design.caxa_resize_native_circles)
 mcp.add_tool(design.caxa_replace_frame_template)

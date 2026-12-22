@@ -109,10 +109,11 @@ function bom(report) {
 const weightFormula = n => `=IF(OR(H${n}="",I${n}=""),"",IFERROR(H${n}*I${n},"待核对"))`;
 async function main() {
   const bomEdit=process.argv[2]==='--read-bom';
-  if (bomEdit || process.argv[2]==='--read-title') {
+  const drawingSeries=process.argv[2]==='--read-series';
+  if (bomEdit || drawingSeries || process.argv[2]==='--read-title') {
     const input=await SpreadsheetFile.importXlsx(readFileSync(0));
     const tabs=input.worksheets.items;
-    if (tabs.length!==2) throw Error('Expected exactly two workbook sheets.');
+    if (drawingSeries ? tabs.length<1 || tabs.length>3 : tabs.length!==2) throw Error('Unexpected workbook sheet count.');
     const result=tabs.map(sheet=>{
       const grid=sheet.getUsedRange(true);
       if (!grid || grid.rowIndex!==0 || grid.columnIndex!==0 || grid.rowCount>(bomEdit ? 4097 : 129) || grid.columnCount>19) {
@@ -123,6 +124,12 @@ async function main() {
         if (bomEdit && sheet.name==='明细填写' && i>0 && j===15) {
           if (formulas[i][j]!==weightFormula(i+1)) throw Error(`Keep the weight formula in P${i+1}.`);
           row[j]=''; // Display only. The native write uses exact decimals from the two literal inputs.
+          continue;
+        }
+        if (drawingSeries) {
+          if (formulas[i][j] || (v!=null && typeof v!=='string' && !Number.isFinite(v))) {
+            throw Error(`Use literal drawing inputs, no formulas: ${sheet.name}!${column(j+1)}${i+1}.`);
+          }
           continue;
         }
         if (formulas[i][j] || (v!=null && typeof v!=='string')) {
@@ -138,6 +145,17 @@ async function main() {
   if (report.tabs) {
     for (const [index, tab] of report.tabs.entries()) {
       const sheet=records(tab.name, tab.headers, tab.rows, index+1);
+      if (report.drawingSeries) {
+        const body=sheet.getRangeByIndexes(1,0,tab.rows.length,tab.headers.length);
+        body.format.fill='#EFF6FD';
+        body.format.font={size:10,color:'#145291'};
+        body.getColumn(0).setNumberFormat('@');
+        body.getColumn(0).format.columnWidth=28;
+        if (tab.name==='阶梯轴') {
+          body.getColumn(3).format.columnWidth=38;
+          body.getColumn(3).setNumberFormat('@');
+        }
+      }
       if (report.bomWorkbook) {
         const body=sheet.getRangeByIndexes(1,0,tab.rows.length,tab.headers.length);
         body.setNumberFormat('@');
