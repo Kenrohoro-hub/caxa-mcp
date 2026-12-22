@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from caxa_mcp import native, native_drawing as draw
+from caxa_mcp import native, native_drawing as draw, locator
 
 
 ENTITIES = [{'type': 'line', 'start': [0, 0], 'end': [25, 10]},
@@ -114,3 +114,68 @@ class NativeDrawingTests(TestCase):
             self.assertEqual(result['reason'], 'plugin_update_required')
             self.assertFalse(result['published'])
             submit.assert_not_called()
+
+    def test_native_dimensions_bind_true_definition_points(self):
+        items = [dict(type='aligned_dimension', start=[10,10], end=[40,50], offset=10),
+                 dict(type='diameter_dimension', center=[50,40], radius=10, angle=0)]
+        payload, rows = draw._encode(items, True)
+        self.assertEqual(payload, 'NEW\nD 10 10 40 50 17 36\nO 60 40 40 40 0')
+        self.assertEqual([draw._profile_entity(r)['definition_length'] for r in rows], [50,20])
+        for bad in [dict(items[0], offset=0), dict(items[0], end=[10,10]), dict(items[1], angle=360),
+                    dict(items[1], leader_length=10), dict(items[1], radius=0), dict(items[0], text='42')]:
+            with self.assertRaises(ValueError):
+                draw._encode([bad], True)
+        self.assertFalse(draw._same_entity(rows[0], ['D', *rows[0][1:3], [17,37,0]]))
+        self.assertFalse(draw._same_entity(rows[1], ['O', *rows[1][1:3], 5]))
+
+    def test_clipped_section_spacing_and_standard_layers(self):
+        item = dict(type='section_lines', lower_left=[20,50],upper_right=[100,65],pitch=5,angle=45)
+        for angle in (45,-45):
+            rows = draw._encode([dict(item,angle=angle)], True)[1]
+            self.assertEqual(len(rows),14)
+            offsets=[]
+            for code, a, b in rows:
+                self.assertEqual(code, 'S')
+                self.assertAlmostEqual((b[1]-a[1])/(b[0]-a[0]), angle/45)
+                for x,y,z in (a,b):
+                    self.assertTrue(20-1e-7<=x<=100+1e-7 and 50-1e-7<=y<=65+1e-7 and z==0)
+                offsets.append((a[1]-angle/45*a[0])/math.sqrt(2))
+            for a,b in zip(offsets,offsets[1:]):
+                self.assertAlmostEqual(abs(a-b),5)
+        for bad in [dict(item,pitch=0),dict(item,pitch=1e-6),dict(item,angle=0),dict(item,upper_right=[20,65])]:
+            with self.assertRaises(ValueError):
+                draw._encode([bad], True)
+        with self.assertRaises(ValueError):
+            draw._encode([item]*5, True)
+        code = draw._encode([dict(ENTITIES[0],type='centerline')], True)[1][0]
+        self.assertFalse(draw._same_entity(code, ['L',*code[1:]]))
+
+    def test_old_drawing_module_rejects_annotations_before_submission(self):
+        status = dict(state='ready', capabilities=['draw_copy'])
+        with patch.object(native,'caxa_native_status',return_value=status), patch.object(native,'_submit') as send:
+            for code in 'XSDO':
+                result, data = native.sheet_copy(b'', 'NEW\n'+code+' 0 0 5 5', design='draw_copy')
+                self.assertEqual(result['reason'],'plugin_update_required')
+                self.assertIsNone(data)
+            send.assert_not_called()
+
+    def test_profile_read_and_current_format_locator(self):
+        self.dest.write_bytes(b'source')
+        with patch.object(native, 'sheet_copy',return_value=(reopened(),None)) as send:
+            result=draw.caxa_inspect_native_profile(str(self.dest))
+            self.assertEqual(result['entity_count'],4)
+            self.assertEqual(result['entities'][2]['sweep_angle'],90)
+            self.assertEqual(send.call_args.kwargs['design'],'inspect_profile_copy')
+            preview=locator.caxa_preview_exb(str(self.dest),source='native_file')
+            self.assertEqual(preview.structuredContent['drawn'],3)
+            self.assertEqual(preview.structuredContent['omitted'],{'text':1})
+            with self.assertRaises(ValueError):
+                locator.caxa_preview_exb(str(self.dest),source='native_file',highlight_ids=[1],file_revision=result['file_revision'])
+            with self.assertRaises(ValueError):
+                locator.caxa_preview_exb(str(self.dest),source='native_file',space_name='Another')
+            send.return_value=(dict(reopened(),scanned_entities=5),None)
+            with self.assertRaisesRegex(ValueError,'Incomplete'):
+                draw.caxa_inspect_native_profile(str(self.dest))
+            send.return_value=({'state':'failed','reason':'unsupported'},None)
+            self.assertEqual(locator.caxa_preview_exb(str(self.dest),source='native_file').structuredContent['state'],'failed')
+        self.assertEqual(self.dest.read_bytes(),b'source')

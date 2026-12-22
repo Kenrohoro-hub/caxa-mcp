@@ -20,18 +20,64 @@ def _point(p):
     return [_number(p[0]), _number(p[1]), 0.0]
 
 
+def _section(item):
+    if item.keys() != {'type', 'lower_left', 'upper_right', 'pitch', 'angle'}:
+        raise ValueError('Specify the two rectangular section corners, pitch and angle.')
+    x, y, _ = _point(item['lower_left'])
+    right, top, _ = _point(item['upper_right'])
+    w, h = right-x, top-y
+    step = _number(item['pitch'])*math.sqrt(2)
+    angle = _number(item['angle'])
+    if min(w, h, step) < 1e-6 or angle not in (-45, 45):
+        raise ValueError('Use a positive rectangle, positive pitch and +45 or -45 degree section lines.')
+    count = math.ceil((w+h)/step)
+    if count > 64:
+        raise ValueError('Too many section lines. Increase the pitch.')
+    for i in range(count):
+        # Clip y = x + k to the box, with a symmetric margin at both extreme corners.
+        k = (h-w)/2 + (i-(count-1)/2)*step
+        a, b = max(0., -k), min(w, h-k)
+        p, q = [x+a, y+a+k], [x+b, y+b+k]
+        if angle < 0:
+            p[1], q[1] = y+top-p[1], y+top-q[1]
+        yield dict(type='thin_line', start=p, end=q)
+
+
 def _encode(entities, blank):
     if not 1 <= len(entities) <= 64:
         raise ValueError('Supply 1–64 drawing entities.')
-    lines, expected = [], []
+    lines, expected, expanded = [], [], []
     for item in entities:
+        if not isinstance(item, dict):
+            raise ValueError('Each drawing item must be an object.')
+        expanded.extend(_section(item) if item.get('type') == 'section_lines' else [item])
+        if len(expanded) > 64:
+            raise ValueError('At most 64 entities after expanding section lines.')
+    for item in expanded:
         kind = item.get('type')
         suffix = ''
-        if kind == 'line' and item.keys() == {'type', 'start', 'end'}:
+        if kind in ('line', 'thin_line', 'centerline') and item.keys() == {'type', 'start', 'end'}:
             p, q = _point(item['start']), _point(item['end'])
             if math.dist(p, q) < 1e-6:
                 raise ValueError('Line endpoints must differ.')
-            data, row = [*p[:2], *q[:2]], ['L', p, q]
+            code = {'line':'L', 'thin_line':'S', 'centerline':'X'}[kind]
+            data, row = [*p[:2], *q[:2]], [code, p, q]
+        elif kind == 'aligned_dimension' and item.keys() == {'type', 'start', 'end', 'offset'}:
+            p, q = _point(item['start']), _point(item['end'])
+            offset, length = _number(item['offset']), math.dist(p, q)
+            if length < 1e-6 or abs(offset) < 1e-6:
+                raise ValueError('Use distinct extension points and a nonzero signed offset.')
+            mid = _point([(p[0]+q[0])/2 - offset*(q[1]-p[1])/length,
+                          (p[1]+q[1])/2 + offset*(q[0]-p[0])/length])
+            data, row = [*p[:2], *q[:2], *mid[:2]], ['D', p, q, mid]
+        elif kind == 'diameter_dimension' and item.keys() == {'type', 'center', 'radius', 'angle'}:
+            x, y, _ = _point(item['center'])
+            radius, angle = _number(item['radius']), _number(item['angle'])
+            if radius < 1e-6 or not 0 <= angle < 360:
+                raise ValueError('Use a positive radius and diameter angle in [0, 360).')
+            dx, dy = radius*math.cos(math.radians(angle)), radius*math.sin(math.radians(angle))
+            p, q = _point([x+dx,y+dy]), _point([x-dx,y-dy])
+            data, row = [*p[:2], *q[:2], 0], ['O', p, q, 0.]
         elif ((kind == 'circle' and item.keys() == {'type', 'center', 'radius'}) or
               (kind == 'arc' and item.keys() == {'type', 'center', 'radius', 'start_angle', 'end_angle'})):
             p, radius = _point(item['center']), _number(item['radius'])
@@ -53,7 +99,7 @@ def _encode(entities, blank):
                 raise ValueError('Use plain single-line text (1–128 UTF-16 units), height 0.01–10000 and no format codes.')
             data, row, suffix = [*p[:2], height], ['T', p, height, text], '\t' + text
         else:
-            raise ValueError('Invalid or extra fields. Use line, circle, arc or text in XY; no layer or 3D overrides.')
+            raise ValueError('Invalid type or fields. Use documented XY primitives without layer or 3D overrides.')
         expected.append(row)
         lines.append(row[0] + ' ' + ' '.join(format(v, '.17g') for v in data) + suffix)
     return sheets._payload('NEW' if blank else 'COPY', lines), expected
@@ -110,7 +156,10 @@ def caxa_create_native_exb(output_path: str, entities: list[dict[str, Any]], tem
     Supply 1–64 XY items (4000 UTF-8 bytes max): {type:line,start:[x,y],end:[x,y]},
     {type:circle,center:[x,y],radius:r}, {type:arc,center:[x,y],radius:r,start_angle:0,end_angle:90}
     (increasing degrees, CCW), {type:text,insert:[x,y],height:h,text:plain string}. Stored units.
-    No dimension or constraint updates. Publish only after native reopen and per-entity readback.
+    CRX 1.1 also supports centerline/thin_line (like line), aligned_dimension(start,end,offset),
+    diameter_dimension(center,radius,angle degrees), section_lines(lower_left,upper_right,pitch,angle ±45).
+    64 objects after expansion. New dimensions are not associative. No existing dimension updates.
+    Publish only after native reopen and per-entity readback.
     """
     return _create(output_path, entities, template_path, preview_id)
 
@@ -125,7 +174,8 @@ def _create(output_path, entities, template_path, preview_id, part=None):
         path, data, revision, before = _base(template_path)
         plan = dict(operation='draw_copy', output_path=str(output), template_path=str(path) if path else None,
                     template_revision=revision, retains_existing_contents=bool(path), entities=entities,
-                    counts=dict(Counter(i['type'] for i in entities)), output_format='CAXA_CURRENT_EXB')
+                    counts=dict(Counter(i['type'] for i in entities)), expanded_count=len(expected),
+                    output_format='CAXA_CURRENT_EXB')
         if part is not None:
             plan['part'] = part
         fingerprint = exb._revision(json.dumps(plan, sort_keys=True, allow_nan=False).encode())
@@ -170,3 +220,46 @@ def _draw_verified(data, before, expected, payload):
     if not saved or saved == data:
         raise ValueError('Missing or unchanged EXB. Nothing published.')
     return after, saved
+
+
+def _profile_entity(row):
+    code = row[0]
+    if code in ('L', 'S', 'X'):
+        return dict(type={'L':'line','X':'centerline','S':'thin_line'}[code], start=row[1], end=row[2])
+    if code == 'C':
+        return dict(type='circle', center=row[1], radius=row[2])
+    if code == 'A':
+        return dict(type='arc', center=row[1], radius=row[2], start_angle=math.degrees(row[3]) % 360,
+                    sweep_angle=math.degrees((row[4]-row[3]) % math.tau))
+    if code == 'T':
+        return dict(type='text', insert=row[1], height=row[2], text=row[3])
+    if code == 'D':
+        return dict(type='aligned_dimension', start=row[1], end=row[2], dimension_line_point=row[3],
+                    definition_length=math.dist(row[1],row[2]))
+    if code == 'O':
+        return dict(type='diameter_dimension', chord=row[1], opposite_chord=row[2], leader_length=row[3],
+                    definition_length=math.dist(row[1],row[2]))
+    raise ValueError('Unsupported native profile entity.')
+
+
+def caxa_inspect_native_profile(file_path: str, file_revision: str | None = None) -> dict:
+    """Read a saved simple EXB through CAXA 2027 + CRX 1.1 without activating it.
+
+    Single page, up to 64 direct profile items. Reject unsupported objects and protected layers.
+    3D stored points; arc angles in degrees. Dimension definition lengths are not displayed text.
+    No stable edit IDs, block expansion or inference of machining features. No write or fallback.
+    """
+    path, data, revision = design._source(file_path, file_revision)
+    try:
+        sheet, _ = design._request(data, 'inspect_profile_copy')
+    except design._ReceiptError as exc:
+        return exc.result
+    sheets._check_page(sheet, sheet['space_name'])
+    drawn = sheet.get('drawn')
+    if not isinstance(drawn, list) or not 0 <= len(drawn) <= 64 or len(drawn) != sheet['scanned_entities']:
+        raise ValueError('Incomplete native profile. No partial geometry returned.')
+    entities = [_profile_entity(e) for e in drawn]
+    batch._read_unchanged(path, revision)
+    return dict(state='profile_read', file_revision=revision, space_name=sheet['space_name'],
+                entity_count=len(entities), entities=entities, request_id=sheet.get('request_id'),
+                scope='direct_geometry_and_dimension_definitions_only')

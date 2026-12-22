@@ -1,4 +1,19 @@
 // Append only to a private database. Read back the actual new entities after saving and reopening.
+const wchar_t* const center_layer = L"\u4e2d\u5fc3\u7ebf\u5c42";
+const wchar_t* const thin_layer = L"\u7ec6\u5b9e\u7ebf\u5c42";
+
+CRxDbObjectId drafting_layer(CRxDbDatabase& db, wchar_t type) {
+    CRxDbLayerTable* table = nullptr;
+    check(db.getLayerTable(table, CRxDb::kForRead), "open_drafting_layers");
+    const std::unique_ptr<CRxDbLayerTable, Close> hold(table);
+    if (!table) throw QueryError{"no_drafting_layers"};
+    CRxDbObjectId id;
+    check(table->getAt(type == L'X' ? center_layer : thin_layer, id), "find_drafting_layer");
+    const auto record = object<CRxDbLayerTableRecord>(id, "read_drafting_layer");
+    if (record->isLocked() || record->isFrozen() || record->isOff()) throw QueryError{"protected_drafting_layer"};
+    return id;
+}
+
 int drawing_rows(CRxDbDatabase& db, int skip, std::ostringstream* out) {
     const auto space = object<CRxDbBlockTableRecord>(db.currentSpaceId(), "open_drawing_space");
     CRxDbBlockTableRecordIterator* raw = nullptr;
@@ -17,7 +32,18 @@ int drawing_rows(CRxDbDatabase& db, int skip, std::ostringstream* out) {
         if (layer->isLocked() || layer->isFrozen() || layer->isOff()) throw QueryError{"protected_layer"};
         if (n > skip + 1) *out << ',';
         if (auto line = CRxDbLine::cast(entity)) {
-            *out << "[\"L\","; point_json(*out, line->startPoint()); *out << ','; point_json(*out, line->endPoint());
+            CxCHAR* text = nullptr;
+            check(layer->getName(text), "line_layer_name");
+            std::unique_ptr<CxCHAR, decltype(&SysFreeString)> name(text, &SysFreeString);
+            if (!text) throw QueryError{"missing_line_layer"};
+            const char code = !wcscmp(text, center_layer) ? 'X' : !wcscmp(text, thin_layer) ? 'S' : 'L';
+            *out << "[\"" << code << "\","; point_json(*out, line->startPoint()); *out << ','; point_json(*out, line->endPoint());
+        } else if (auto dim = CRxDbAlignedDimension::cast(entity)) {
+            *out << "[\"D\","; point_json(*out, dim->xLine1Point()); *out << ','; point_json(*out, dim->xLine2Point());
+            *out << ','; point_json(*out, dim->dimLinePoint());
+        } else if (auto diam = CRxDbDiametricDimension::cast(entity)) {
+            *out << "[\"O\","; point_json(*out, diam->chordPoint()); *out << ','; point_json(*out, diam->farChordPoint());
+            *out << ',' << diam->leaderLength();
         } else if (auto arc = CRxDbArc::cast(entity)) {
             *out << "[\"A\","; point_json(*out, arc->center());
             *out << ',' << arc->radius() << ',' << arc->startAngle() << ',' << arc->endAngle();
@@ -58,10 +84,24 @@ int draw_primitives(CRxDbDatabase& db, const std::wstring& payload, bool blank) 
         const double x = number(), y = number();
         const CRxGePoint3d p(x, y, 0);
         std::unique_ptr<CRxDbEntity> entity;
-        if (type == L'L') {
+        if (type == L'L' || type == L'X' || type == L'S') {
             const double x2 = number(), y2 = number();
             if (std::hypot(x2 - x, y2 - y) < 1e-6) throw QueryError{"zero_line"};
             entity.reset(new CRxDbLine(p, CRxGePoint3d(x2, y2, 0)));
+        } else if (type == L'D' || type == L'O') {
+            const double x2 = number(), y2 = number();
+            if (std::hypot(x2-x, y2-y) < 1e-6) throw QueryError{"zero_dimension"};
+            const CRxGePoint3d q(x2, y2, 0);
+            if (type == L'D') {
+                const double x3 = number(), y3 = number();
+                if (std::abs((x2-x)*(y3-y) - (y2-y)*(x3-x)) < 1e-6 * std::hypot(x2-x, y2-y))
+                    throw QueryError{"dimension_line_on_object"};
+                entity.reset(new CRxDbAlignedDimension(p, q, CRxGePoint3d(x3,y3,0)));
+            } else {
+                const double length = number();
+                if (length < 0) throw QueryError{"negative_leader"};
+                entity.reset(new CRxDbDiametricDimension(p, q, length));
+            }
         } else if (type == L'C' || type == L'A') {
             const double radius = number();
             if (radius < 1e-6) throw QueryError{"invalid_radius"};
@@ -82,8 +122,11 @@ int draw_primitives(CRxDbDatabase& db, const std::wstring& payload, bool blank) 
             entity.reset(new CRxDbText(p, text.c_str(), CRxDbObjectId::kNull, height, 0));
         } else throw QueryError{"unsupported_drawing_entity"};
         if (!fields.eof()) throw QueryError{"trailing_drawing_data"};
+        const auto layer = type == L'X' || type == L'S' ? drafting_layer(db, type) : CRxDbObjectId::kNull;
         check(space->appendAcDbEntity(entity.get()), "append_drawing_entity");
-        check(entity.release()->close(), "close_drawing_entity");
+        std::unique_ptr<CRxDbEntity, Close> appended(entity.release());
+        if (!layer.isNull()) check(appended->setLayer(layer), "set_drafting_layer");
+        check(appended.release()->close(), "close_drawing_entity");
     }
     if (!added) throw QueryError{"empty_drawing"};
     return added;

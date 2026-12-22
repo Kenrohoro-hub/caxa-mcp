@@ -3,6 +3,7 @@
 #include "crxedcds.h"
 #include <oleauto.h>
 #include "dbents.h"
+#include "dbdim.h"
 #include "dbsymtb.h"
 #include "dbPartNo.h"
 #include "dbmtext.h"
@@ -479,7 +480,16 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, cons
         {
             CRxDbDatabase db(blank, !blank);
             if (!blank) check(db.readDwgFile(path.c_str()), "read_staged_exb");
-            if (changes.empty()) data = sheet_snapshot(&db, path.c_str(), design);
+            if (op == "inspect_profile_copy") {
+                data = sheet_snapshot(&db, path.c_str(), true);
+                std::ostringstream out;
+                out.imbue(std::locale::classic());
+                out << std::setprecision(17) << data << ",\"drawn\":[";
+                drawing_rows(db, 0, &out);
+                out << ']';
+                check_size(out);
+                data = out.str();
+            } else if (changes.empty()) data = sheet_snapshot(&db, path.c_str(), design);
             else {
                 if (drawing) {
                     prior = drawing_rows(db, 0, nullptr);

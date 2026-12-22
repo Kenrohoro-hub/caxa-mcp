@@ -5,13 +5,14 @@ import json
 import math
 import os
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.fastmcp import Image as McpImage
 from mcp.types import CallToolResult, TextContent
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import StrictInt
 
-from . import exb_workflow as exb, review
+from . import exb_workflow as exb, native_drawing, review
 
 
 def _points(kind, g):
@@ -43,6 +44,33 @@ def _render(doc, page, ids):
             if e.id in targets:
                 raise ValueError('Repeated entity ID, refusing to highlight.')
             targets[e.id] = (points,2*e.geometry.radius)
+    return _paint(lines, targets, skipped, ids)
+
+
+def _native_lines(entities):
+    lines, skipped = [], Counter()
+    for e in entities:
+        kind = e['type']
+        if kind in ('line','thin_line','centerline'):
+            pts = [e['start'][:2], e['end'][:2]]
+        elif kind in ('circle','arc'):
+            radius = e['radius']
+            start, sweep = math.radians(e.get('start_angle', 0)), math.radians(e.get('sweep_angle', 360))
+            if not 0 < radius or not 0 < sweep <= math.tau:
+                raise ValueError('Invalid native curve.')
+            count = max(8,round(128*sweep/math.tau))
+            pts = [(e['center'][0]+radius*math.cos(start+sweep*i/count),
+                    e['center'][1]+radius*math.sin(start+sweep*i/count)) for i in range(count+1)]
+        else:
+            skipped[kind] += 1
+            continue
+        if not all(math.isfinite(n) and abs(n) <= 1e12 for point in pts for n in point):
+            raise ValueError('Invalid native profile coordinates.')
+        lines.append((kind.title(), pts))
+    return _paint(lines, {}, skipped, [])
+
+
+def _paint(lines, targets, skipped, ids):
     if set(ids)!=set(targets):
         raise ValueError('Every highlighted ID must be a visible direct circle on the selected page.')
     if not lines:
@@ -68,7 +96,8 @@ def _render(doc, page, ids):
     pen.text((32,817),'仅供定位   /   XY 投影   /   未展开图块，不显示文字、尺寸与填充' if zh else 'Locator only   /   XY projection   /   Blocks, text and dimensions omitted',font=regular,fill='#4a6777')
     pen.text((1145,34),'选中的独立圆' if zh else 'CIRCLE TARGETS',font=regular,fill='#a6d5da')
     for kind,pts in lines:
-        pen.line(xy(pts),width=2 if kind=='Circle' else 1,fill='#117983' if kind=='Circle' else '#405e72')
+        color = {'Circle':'#117983','Centerline':'#bd503b','Thin_Line':'#8499a6'}.get(kind,'#405e72')
+        pen.line(xy(pts),width=2 if kind=='Circle' else 1,fill=color)
     if not targets:
         pen.text((1145,85),'未选择目标' if zh else 'No selection',font=regular,fill='white')
     for i,key in enumerate(ids):
@@ -86,8 +115,11 @@ def _render(doc, page, ids):
 
 
 def caxa_preview_exb(file_path: str, space_name: str | None = None, highlight_ids: list[StrictInt] | None = None,
-                     file_revision: str | None = None) -> CallToolResult:
-    """Return an offline PNG locator of direct EXB lines, arcs and circles, not a production drawing.
+                     file_revision: str | None = None, source: Literal['offline','native_file']='offline') -> CallToolResult:
+    """Return a PNG locator of direct EXB lines, arcs and circles, not a production drawing.
+
+    Default offline. For simple current-format EXBs use native_file (CRX 1.1; up to 64 direct items,
+    no highlighting). No automatic fallback. Native curves are assumed to be in the XY plane.
 
     To highlight up to 16 circles supply entity IDs from inspect_exb and its revision as file_revision.
     Never pass CRX indices. No block expansion, texts, layer visibility simulation or dimension rendering.
@@ -95,9 +127,22 @@ def caxa_preview_exb(file_path: str, space_name: str | None = None, highlight_id
     ids = highlight_ids or []
     if len(ids)>16 or len(ids)!=len(set(ids)) or (ids and not file_revision):
         raise ValueError('Use up to 16 distinct circle entity IDs with their file_revision.')
-    _,_,rev,doc,page = review._load(file_path,space_name,file_revision)
-    image,stats = _render(doc,page,ids)
-    meta = dict(state='locator_only',file_revision=rev,space_name=page.name.value,
-                scope='direct_XY_lines_arcs_circles_not_full_rendering',**stats,**exb._summary(doc))
+    if source == 'native_file':
+        if ids:
+            raise ValueError('Native profile indices cannot be used as offline highlight IDs.')
+        profile = native_drawing.caxa_inspect_native_profile(file_path, file_revision)
+        if profile['state'] != 'profile_read':
+            return CallToolResult(content=[TextContent(type='text',text=json.dumps(profile,ensure_ascii=False))],
+                                  structuredContent=profile)
+        if space_name is not None and space_name != profile['space_name']:
+            raise ValueError('Wrong native profile page.')
+        image,stats = _native_lines(profile['entities'])
+        rev, name, extra = profile['file_revision'], profile['space_name'], {}
+    else:
+        _,_,rev,doc,page = review._load(file_path,space_name,file_revision)
+        image,stats = _render(doc,page,ids)
+        name, extra = page.name.value, exb._summary(doc)
+    meta = dict(state='locator_only',file_revision=rev,space_name=name,source=source,
+                scope='direct_XY_lines_arcs_circles_not_full_rendering',**stats,**extra)
     return CallToolResult(content=[TextContent(type='text',text=json.dumps(meta,ensure_ascii=False)),
                                    McpImage(data=image,format='png').to_image_content()],structuredContent=meta)

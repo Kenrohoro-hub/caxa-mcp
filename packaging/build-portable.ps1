@@ -14,8 +14,9 @@ if (!(Test-Path -LiteralPath (Split-Path -Parent $output) -PathType Container)) 
 }
 $python = (Resolve-Path -LiteralPath (Join-Path $root '.venv/Scripts/python.exe')).ProviderPath
 $crx = (Resolve-Path -LiteralPath (Join-Path $root 'build/native-2027-candidate/CaxaNativeControl.crx')).ProviderPath
-if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx)).Contains('draw_copy')) {
-    throw 'CRX lacks native drawing support. Build the 1.0 candidate before packaging.'
+$binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))
+if (!$binary.Contains('draw_copy') -or !$binary.Contains('inspect_profile_copy') -or !$binary.Contains('draft_annotations')) {
+    throw 'CRX lacks required drawing operations. Build the 1.1 candidate before packaging.'
 }
 $uv = (Get-Command uv -CommandType Application | Select-Object -First 1).Source
 

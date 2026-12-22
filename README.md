@@ -81,7 +81,7 @@ graph TD
 
 ## 用 CRX 新建原生 EXB（源码 1.2）
 
-使用 CAXA 2027 x64 和 [CRX 1.0 候选模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
+使用 CAXA 2027 x64 和 [CRX 1.1 候选模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
 
 `caxa_create_native_exb` 接收 `output_path`（新文件的绝对路径）和 `entities`。第一次只预览；核对内容后，原样带回 `preview_id` 才写图。例如：
 
@@ -95,6 +95,19 @@ graph TD
 ```
 
 点为二维图纸坐标，角度以度为单位，按逆时针递增；整圆用 `circle`。每次 1–64 项，编码后至多 4000 字节。可传 `template_path` 以已保存、无签批的单页 EXB 为底图追加，不是替换图框的 `.cfm`。底图、图元或路径变化须重新预览。保存后用 CRX 重新打开，核对新增图元、原有独立圆、表和框线；不检查底图所有几何或排版，不更新既有标注。不会覆盖原图或激活目标文档。回执不明时只查原请求，不重发。
+
+### 尺寸、中心线和剖面线
+
+CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。图板按实际尺寸定义点生成标注，不能覆盖显示值；不与已有孔或约束自动关联。
+
+| `type` | 参数 | 说明 |
+|---|---|---|
+| `aligned_dimension` | `start`, `end`, `offset` | 对齐尺寸。偏移量左正右负，方向从起点指向终点。 |
+| `diameter_dimension` | `center`, `radius`, `angle` | 直径尺寸，角度从正 X 轴逆时针算，使用图板默认引线。 |
+| `centerline` / `thin_line` | `start`, `end` | 分别使用既有中心线层、细实线层。缺层或受保护时不发布。 |
+| `section_lines` | `lower_left`, `upper_right`, `pitch`, `angle` | 矩形内等距平行细线，间距为垂直距离，角度只支持 45 或 −45 度。不是关联填充，不识别内部孔洞。 |
+
+`expanded_count` 是矩形剖面线展开后的总图元数，仍限 64 个。`caxa_inspect_native_profile` 可重读简单单页 EXB 的图元及尺寸定义点；`definition_length` 是两点的几何距离，不是屏幕上的标注文字。遇到其他对象、受保护图层或超限即停止。`caxa_preview_exb(source="native_file")` 可以显示这些文件的平面轮廓，不显示尺寸或文字，不能混用离线定位编号。
 
 ### 参数化 EXB 零件
 

@@ -4,8 +4,8 @@
 
 ## 一次加载，按路径控制
 
-1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（源码 1.2 的 CRX 1.0），旧包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
-2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.0`（原生新建要求 `draw_copy`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
+1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（源码 1.2 的 CRX 1.1），旧包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
+2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.1`（原生新建要求 `draw_copy`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
 3. Agent 将 EXB 的完整路径传给 `caxa_open_drawing`。成功须核对 CAXA 活动文档的路径；`already_open=true` 表示复用已经打开的文档。请求 `zoom_extents` 不会在 CRX 路线上发送按键。可明确选择 `use_window=true` 使用旧窗口路线，但 CRX 不可用或结果未知时不会自动切换。
 4. Agent 调用 `caxa_native_query`，用 `expected_path` 和 `expected_space` 核对读图结果。最多扫描 4096 个图元、返回 64 个独立圆，不遍历图块；数值按图纸坐标单位。查询不切图，路径或页名不符时不返回圆数据。
 5. 如需和文件逐圆核对，调用 `caxa_native_verify_circles`，传 `file_path` 和 `caxa_inspect_exb` 查到的 `space_id`。这一步需要[可选的 `ezexb` 依赖](../README.md#原生-exb-改孔径本地开发版)。`circles_verified` 只证明路径、图纸空间和独立圆匹配，不表示标注或其他图元均已核对。
@@ -88,13 +88,14 @@
 - `caxa_read_technical_requirements` 离线读单图及目录。实测 HM-00-0004 的多行文字、HM-00-0001 的图块正文（插入 51，文字 49）和 HM-00 未置入图块排除，另测坏图、中文检索和翻页。图块文字不是已确认原生对象，不允许据此直接改写。
 - `caxa_analyze_assembly` 可另存完整用量工作簿；已在真实 MCP 验收四张表、按一行翻页仍导出完整内容、超长数值保留和原图不变。服务 1.1.0 共 45 个工具，1.0.0 便携包未更改。
 
-## 服务 1.2 / 原生绘图（开发中，CRX 1.0）
+## 服务 1.2 / 原生绘图（源码，CRX 1.1）
 
 - [新建原生 EXB](../README.md#用-crx-新建原生-exb源码-12)：`drawing.inc` 在独立数据库内直接创建直线、圆、圆弧、单行文字，或基于现有 EXB 追加。`native_drawing.py` 绑定预览并逐个核对读回值，不经过 DXF。目标数据库必须只有一页。空白库应为零图元；圆弧按起始方向和逆时针扫角核验，兼容终点 360° 重开为近零。
 - 真实 stdio 连接限定测试实例：新建 8 个图元（含中文），新图作为底图追加一个圆，另存前后独立圆 2 → 3。两图转存后原生重读 8/9 个图元。测试模块限指定启动参数、进程环境和样图副本；未替换日常模块或此前的便携包。
 - 第 47 项工具 `caxa_generate_native_part` 复用原生绘图通道。基础版回归 149 项通过，新增 5 项零件测试通过。真实 stdio 生成并重读：八孔法兰 10 圆，圆角安装板 4 线 4 弧 7 圆，三段轴 16 线。核对了法兰孔阵列、安装板孔坐标及图元读回，Pic8 活动样图不变，测试进程正常退出。当前格式的这三份 EXB 不能由离线定位器解读，原生读取可用。未验证全图视觉排版。
-- [Excel 系列出图](../README.md#用-excel-生成一组-exb)：49 个工具。已通过真实 MCP 导出三页参数表，回读预览法兰、安装板和阶梯轴。6 项受控测试覆盖整批发布、源变更、名称碰撞和中途回执未知。图板整批验收待测。
-- 待续：原生标注、技术要求写回和批量交付。保留单页及文字关联保护；不自动重编号、不重发未知请求，原生写入仍需要图板进程。
+- [Excel 系列出图](../README.md#用-excel-生成一组-exb)：已通过真实 MCP 导出三页参数表，回读预览法兰、安装板和阶梯轴。6 项受控测试覆盖整批发布、源变更、名称碰撞和中途回执未知。图板内空白库和带中文文字的线框母版分别出图 3 份；发布后重读 10/15/16 和 15/20/21 个图元，母版文字及原文件未变。
+- CRX 1.1 `draft_annotations`、`inspect_profile_copy`：主服务 50 个工具，164 项回归通过。实测衬套剖视 46 个对象，含 28 条矩形剖面细线、3 条中心线、2 个原生对齐尺寸、2 个原生直径尺寸；定义长度重读 80、15、60、30。图板将对齐尺寸定位点归到中点；直径自定义引线长度未保留，因此不开放。重读并查看四张原生定位图，不当作标注排版证明。
+- 待续：技术要求写回和批量交付。保留单页及文字关联保护；不自动重编号、不重发未知请求，原生写入仍需要图板进程。
 
 ## 构建
 
