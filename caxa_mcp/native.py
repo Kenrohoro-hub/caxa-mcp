@@ -107,6 +107,9 @@ def caxa_native_status(request_id: str | None = None) -> dict:
         receipt = _exchange(host['pid'], 'status', key)
     except PipeFailure as e:
         return {**host, 'state': e.state, 'request_id': key if request_id else None}
+    if request_id:
+        # The host receipt is not the caller's readback or final publication decision.
+        receipt['publication_verified_by_status'] = False
     return {**host, **receipt, 'plugin_connected': True}
 
 
@@ -220,13 +223,19 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False,
     result = folder / 'saved' / 'result.exb'
     folder.mkdir()
     reply = None
+    in_flight = False
     try:
         with staged.open('xb') as stream:
             stream.write(data)
         if template is not None:
             with frame.open('xb') as stream:
                 stream.write(template)
+        in_flight = True
         reply = _submit({**status, 'state': 'host_found'}, key, op, fields=fields)
+        in_flight = reply['state'] not in ('sheet_read', 'failed', 'not_started', 'bad_request')
+        if in_flight:
+            return {**reply, 'request_id': key, 'published': False, 'cleanup_pending': str(folder),
+                    'operation': op, 'next_action': 'query_original_receipt_only'}, None
         if reply['state'] != 'sheet_read':
             return reply, None
         expected = staged if fields is None else result
@@ -238,22 +247,24 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False,
             raise ValueError('Unexpected or changed CRX working copy. No output published.')
         return reply, exb_workflow._read_bytes(result) if fields is not None else None
     finally:
-        # Never recursively delete a folder supplied or redirected by another process.
-        try:
-            if folder.resolve() != folder or result.parent.resolve() != result.parent:
-                raise OSError('Redirected CRX scratch directory')
-            if result.parent.is_dir():
-                result.unlink(missing_ok=True)
-                result.parent.rmdir()
-            if template is not None:
-                frame.unlink(missing_ok=True)
-            staged.unlink(missing_ok=True)
-            folder.rmdir()
-        except OSError:
-            # A running host can still hold the staging file. Preserve its original receipt.
-            if reply is None or reply.get('state') == 'sheet_read':
-                raise
-            reply['cleanup_pending'] = str(folder)
+        # A timeout or interrupted client does not stop the CAXA callback. Leave its files alone.
+        if not in_flight:
+            # Never recursively delete a folder supplied or redirected by another process.
+            try:
+                if folder.resolve() != folder or result.parent.resolve() != result.parent:
+                    raise OSError('Redirected CRX scratch directory')
+                if result.parent.is_dir():
+                    result.unlink(missing_ok=True)
+                    result.parent.rmdir()
+                if template is not None:
+                    frame.unlink(missing_ok=True)
+                staged.unlink(missing_ok=True)
+                folder.rmdir()
+            except OSError:
+                # A running host can still hold the staging file. Preserve its original receipt.
+                if reply is None or reply.get('state') == 'sheet_read':
+                    raise
+                reply['cleanup_pending'] = str(folder)
 
 
 def open_exb(file_path: str) -> dict:

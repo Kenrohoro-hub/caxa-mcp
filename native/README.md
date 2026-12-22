@@ -77,6 +77,8 @@
 - **信息处理组件实测**：本机有官方 CAXACADInfo SDK、Reader/Writer 示例和已注册的 `CAXAInfo.EBInfo`，组件版本 27.0.0.21423。图板未运行时 COM 可创建；HM-00 和组件 SDK 自带 Sample02 副本均 `OpenFile=false`，后者英文路径 `GetPaperCount=0`，原件与副本不变。官方示例提示检查安装与许可，失败原因未单独证实。未测试写入，未启用自动降级。自检不激活 COM。
 - **样图范围**：Pic8 共 155 个直接几何图元参与定位，Ø118、Ø126 高亮可见，Ø118 命中 1 个有公差的尺寸显示记录；HM-00 显示缓存 8 行、8 个序号。缓存校对不证明原生关联。未在新版服务中重做图板内编辑验收。
 
+- **回执不明保护**：已复现运行中、回执丢失或客户端中断时误清理暂存图的问题。现在仅在确认未开始、已拒绝或操作已结束后清理。未知状态保留原请求的暂存目录，返回 `cleanup_pending`、`request_id`、`published=false`，仅查询旧回执。强制中断可能没有返回值。插件只保留最近请求，`unknown_request` 不代表未执行。独立代码审查未发现阻塞项。原生回执无法代替 MCP 另存前的完整校验，不自动发布、重发或回收未知目录。仅用受控测试模拟超时，并非故意中断真实图板。
+
 ## 构建
 
 使用 2027 的 `CRX/Inc`、`CRX/Lib` 和官方 `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1`。该版本示例依赖 **MSVC v142 x64、对应的 MFC、Windows 10 SDK 与 MSBuild**。VS2019 或装齐这些组件的 [Visual Studio Build Tools 2022](https://learn.microsoft.com/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) 就能构建，不需要 VC++ 2010。绘图机不必安装编译器。
