@@ -151,4 +151,18 @@ class ProjectStdioTests(IsolatedAsyncioTestCase):
                             xml = ET.fromstring(z.read(f'xl/worksheets/sheet{idx}.xml'))
                             self.assertEqual(len(xml.findall('.//{*}row')), count + 1)
                             self.assertFalse(xml.findall('.//{*}f'))
+                if extra:
+                    totals = Path(tmp) / '整机明细.xlsx'
+                    reply = await session.call_tool('caxa_analyze_assembly', dict(folder_path=str(after),
+                        root_number='HM-00', machines=2, where_used='HM-00-02-0201', limit=1, output_path=str(totals)))
+                    self.assertFalse(reply.isError, reply.content[0].text[:400])
+                    tree = reply.structuredContent or json.loads(reply.content[0].text)
+                    self.assertTrue(tree['published'])
+                    self.assertGreater(tree['known_leaf_totals']['count'], 1)
+                    with ZipFile(totals) as z:
+                        for index, count in enumerate([1, tree['known_leaf_totals']['count'],
+                                tree['issues']['count'] + len(tree['incomplete_reader_files']), 1], 1):
+                            xml = ET.fromstring(z.read(f'xl/worksheets/sheet{index}.xml'))
+                            self.assertEqual(len(xml.findall('.//{*}row')), count + 1)
+                            self.assertFalse(xml.findall('.//{*}f'))
                 self.assertEqual(hashes(), originals)

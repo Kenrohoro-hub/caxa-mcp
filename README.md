@@ -315,7 +315,7 @@ graph TD
 
 `caxa_analyze_assembly(folder_path, root_number, machines=2, where_used="HM-00-02-0201")` 只读目录中已保存的 EXB，默认本层、离线，可选 `recursive=true` 或 `source="native_file"`。根图按标题栏图号唯一匹配，不按文件名猜。`known_leaf_totals` 按代号、单位、类别、名称、材料和配套文件分别汇总，不把中间组件重复计入零件。`references` 返回所选根图下该代号出现的路径和原行；路径中断处不推断下级。`issues` 中 `excluded=true` 的分支不计入小计，名称或材料差异单列。`assembly_partial` 表示仅部分可读或仍有待核项，不能当采购清单。未写单位不推定具体单位，不转换单位。
 
-沿用目录限制；最多 32 级、8192 次明细展开。三类结果分别分页，后续请求按各自 `next_offset` 和最初的 `revision`，保持其他输入不变。不会修改图纸、切换窗口或自动生成 Excel。
+沿用目录限制；最多 32 级、8192 次明细展开。三类结果分别分页，后续请求按各自 `next_offset` 和最初的 `revision`，保持其他输入不变。不会修改图纸或切换窗口。首页可选 `output_path` 指向新的 `.xlsx` 文件，导出完整的统计范围、已知末级用量、待核对和可选的反查路径。工作簿不受当前页大小限制，超过 Excel 精度的用量按原文保存。翻页省略输出路径。
 
 ## Windows x64 便携包
 

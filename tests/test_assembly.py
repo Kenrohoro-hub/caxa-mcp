@@ -79,6 +79,20 @@ class AssemblyTests(TestCase):
         with self.assertRaises(ValueError): self.analyze(offset=1)
         with self.assertRaises(ValueError): self.analyze(where_used=' ')
 
+    def test_report_only_on_first_page_and_never_round_large_quantities(self):
+        with self.assertRaisesRegex(ValueError, 'first page'):
+            self.analyze(offset=1, revision='x', output_path=str(self.root / 'more.xlsx'))
+        target = self.root / 'existing.xlsx'
+        target.write_bytes(b'original')
+        with self.assertRaises(FileExistsError):
+            self.analyze(output_path=str(target))
+        self.assertEqual(target.read_bytes(), b'original')
+        self.records['A'] = snapshot('A', [row('B', '999999999999999')])
+        with patch.object(assembly.reports, '_save_excel', return_value={'published': True}) as save:
+            self.analyze(machines=2, output_path=str(self.root / 'totals.xlsx'))
+            report = save.call_args.args[1]
+            self.assertEqual(report['tabs'][1]['rows'][0][5], '5999999999999994')
+
     def test_large_expansion_stops_without_results(self):
         self.records={str(n):snapshot('A' if not n else str(n),[row(str(n+1),'2'),row(str(n+1),'1','2')])
                       for n in range(14)}

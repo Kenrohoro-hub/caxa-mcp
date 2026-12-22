@@ -42,7 +42,7 @@ run-app.cmd --check
 
 ## 整机用量与反查
 
-对 Agent 说：“以目录里的 HM-00 图号为根，统计两台的用量，反查 HM-00-02-0201，并列出没算进去的分支。”`caxa_analyze_assembly` 依赖唯一标题栏图号。`known_leaf_totals` 是可确认的小计；`issues` 说明缺图、重号、循环或无效数量。`references` 仅限指定根图下已到达的分支。禁止用不完整小计直接下采购单。
+对 Agent 说：“以目录里的 HM-00 图号为根，统计两台的用量，反查 HM-00-02-0201，并列出没算进去的分支。”`caxa_analyze_assembly` 依赖唯一标题栏图号。`known_leaf_totals` 是可确认的小计；`issues` 说明缺图、重号、循环或无效数量。`references` 仅限指定根图下已到达的分支。可在首页指定新的 `.xlsx` 导出整机用量、未计入分支和反查路径。禁止用不完整小计直接下采购单。
 
 ## 技术要求
 
