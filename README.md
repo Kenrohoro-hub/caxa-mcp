@@ -459,7 +459,11 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 ## Windows x64 便携包
 
-推荐 `dist/CAXA-MCP-Portable-Windows-x64-v1.0.0-CRX0.9-694ea51.zip`（服务 1.0.0、43 个工具），附 `.sha256`。解压后运行 `check-env.cmd`，再运行 `run-app.cmd` 生成本机配置。
+**改图号和清空字段的升级包**：`dist/CAXA-MCP-Portable-Windows-x64-v1.4.0.dev0-CRX1.2-3d38ece.zip`（服务 1.4.0.dev0、CRX 1.2、51 个工具），同名 `.sha256` 可校验。详见[解压验收记录](native/README.md#便携包验收)。
+
+完整解压到独立新目录，保留旧目录。运行新版 `run-app.cmd`，用输出替换原 `caxa` 启动项，保留本机自定义的图板路径并重连。保存手头图纸后，在 CAXA 2027 x64 模块管理器中卸载旧模块，加载新目录的 `crx/CaxaNativeControl.crx`。运行新版 `check-env.cmd`，核对服务版本、插件版本、`manifest_consistent=true` 和 `actions` 中的 `edit_bom_code`、`clear_fields`、`clear_bom`；不能只看工具总数。需要回退时恢复原启动项并重新加载旧目录的插件。
+
+旧版 `dist/CAXA-MCP-Portable-Windows-x64-v1.0.0-CRX0.9-694ea51.zip`（服务 1.0.0、43 个工具）及 `.sha256` 保留。
 
 开发前便携快照 `dist/CAXA-MCP-Portable-Windows-x64-CRX0.9-46f735f.zip` 含服务 0.3.0、38 个工具和 CRX 0.9，附 `.sha256`。CRX 0.5 历史包仅有 22 个工具。Excel 需目标机另有工作簿运行环境。
 
