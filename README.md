@@ -278,7 +278,7 @@ graph TD
 
 ## Windows x64 便携包
 
-已生成的 CRX 0.5 历史 ZIP 不含上述新工具。需要报表、批量填写、Excel 联动或 CRX 0.9 原生编辑时，请使用[本地开发版](#本地开发版连接)。
+便携快照 `dist/CAXA-MCP-Portable-Windows-x64-CRX0.9-46f735f.zip` 含服务 0.3.0、38 个工具和 CRX 0.9，附 `.sha256`。CRX 0.5 历史包仅有 22 个工具。Excel 需目标机另有工作簿运行环境。
 
 在其他电脑上使用时，优先用便携 ZIP：[解压和接入说明](packaging/README.md)。包内带 Python、所需依赖及编译好的 CRX。离线 DXF 和 EXB 查询不依赖图板；CRX 需要在目标机安装并运行 CAXA 2027 x64。
 
