@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from pydantic import StrictBool
 
@@ -50,28 +52,42 @@ def _available(target):
         raise FileExistsError(f'已有同名文件，不会覆盖：{target}')
 
 
-def _verify(folder, rows, book):
-    cmd = [str(delivery._pdf_python()), '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('plot_verify.py'))]
-    payload = json.dumps({'sizes': [r['paper_mm'] for r in rows], 'book': book}).encode()
+def _verify(folder, rows, books, python):
+    cmd = [str(python), '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('plot_verify.py'))]
+    pages = [b['pages'] for b in books]
+    payload = json.dumps({'sizes': [r['paper_mm'] for r in rows], 'books': pages}).encode()
     try:
-        process = subprocess.run(cmd, input=payload, cwd=folder, capture_output=True, timeout=30+len(rows)*6,
+        process = subprocess.run(cmd, input=payload, cwd=folder, capture_output=True, timeout=30+len(rows)*6+sum(map(len, pages))*3,
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         if process.returncode:
             raise ValueError('请检查 CAXA_REPORT_PYTHON：需要 pypdf、pypdfium2 和 Pillow。')
         result = json.loads(process.stdout)
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         raise ValueError('未取得 PDF 校验结果。') from exc
-    if result.get('verified') != len(rows):
+    if result.get('missing'):
+        raise ValueError('缺少 PDF 组件：' + '、'.join(result['missing']) + '。请检查 CAXA_REPORT_PYTHON。')
+    if result.get('verified') != len(rows) or result.get('books') != len(books):
         source = rows[result['index']]['file'] if 'index' in result else '合订本'
         raise ValueError(f"{source}：{result.get('error', 'PDF 校验失败。')}")
 
 
-def runtime_available():
+def runtime_status():
+    candidates = []
     try:
-        _verify(None, [], False)
-        return True
-    except (OSError, ValueError):
-        return False
+        candidates.append(delivery._pdf_python())
+    except ValueError:
+        if os.environ.get('CAXA_REPORT_PYTHON'):
+            return dict(available=False, reason='请将 CAXA_REPORT_PYTHON 指向已有的 Python 解释器绝对路径。')
+    if not os.environ.get('CAXA_REPORT_PYTHON') and Path(sys.executable) not in candidates:
+        candidates.append(Path(sys.executable))
+    failures = []
+    for python in candidates:
+        try:
+            _verify(None, [], [], python)
+            return dict(available=True, executable=str(python))
+        except (OSError, ValueError) as exc:
+            failures.append(f'{python}：{exc}')
+    return dict(available=False, reason='；'.join(failures))
 
 
 def _selection(root, recursive, files):
@@ -83,13 +99,24 @@ def _selection(root, recursive, files):
     return {name: paths[name][0] for name in (files or paths)}
 
 
-def _plan(root, output, recursive, files, group, book_name):
+def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by_paper):
+    if paper_sizes is not None and (not paper_sizes or len(set(paper_sizes)) != len(paper_sizes)
+                                    or set(paper_sizes) - {size[0] for size in _PAPERS.values()}):
+        raise ValueError('请选择不重复的标准图幅 A0–A4，或省略 paper_sizes 以打印全部。')
     if book_name is not None:
         batch._validate_name(book_name)
         if Path(book_name).suffix.lower() != '.pdf':
             raise ValueError('合订文件名须以 .pdf 结尾，不要包含目录。')
     selected = _selection(root, recursive, files)
-    rows, targets = [], set()
+    rows, skipped, targets = [], [], set()
+
+    def reserve(target):
+        if target in targets:
+            raise ValueError(f'单张 PDF 或合订本的输出路径重名：{target}')
+        _available(target)
+        targets.add(target)
+        return str(target)
+
     for name, path in selected.items():
         data = exb._read_bytes(path)
         receipt, _ = native.sheet_copy(data, design='inspect_paper_copy')
@@ -99,28 +126,37 @@ def _plan(root, output, recursive, files, group, book_name):
             paper = _paper(receipt)
         except ValueError as exc:
             raise ValueError(f'{name}：{exc}') from exc
+        row = dict(file=name, source_revision=exb._revision(data), **paper)
+        if paper_sizes is not None and paper['paper'] not in paper_sizes:
+            skipped.append(dict(row, reason='paper_not_selected'))
+            continue
         filename = path.with_suffix('.pdf').name
         batch._validate_name(filename)
         target = (output / paper['paper'] if group else output) / filename
-        _available(target)
-        if target in targets:
-            raise ValueError(f'多张图纸对应同一文件，请分批输出：{target}')
-        targets.add(target)
-        rows.append(dict(file=name, source_revision=exb._revision(data), **paper, output_path=str(target)))
-    book = output / book_name if book_name else None
+        rows.append(dict(row, output_path=reserve(target)))
+    if not rows:
+        return dict(state='batch_blocked', published=False, reason='no_matching_paper', scanned_count=len(selected),
+                    file_count=0, paper_sizes=paper_sizes, skipped=skipped), None
+    counts = dict(Counter(r['paper'] for r in rows))
+    books = []
+    book = reserve(output / book_name) if book_name else None
     if book:
-        if book in targets:
-            raise ValueError('合订文件与单张 PDF 重名。')
-        _available(book)
+        books.append(dict(paper=None, output_path=book, pages=list(range(1, len(rows)+1))))
+    if book_by_paper:
+        for size in counts:
+            target = (output / size if group else output) / f'{size}合订.pdf'
+            books.append(dict(paper=size, output_path=reserve(target),
+                              pages=[i for i, r in enumerate(rows, 1) if r['paper'] == size]))
     plan = dict(folder_path=str(root), output_folder=str(output), recursive=recursive, group_by_paper=group,
-                file_count=len(rows), paper_counts=dict(Counter(r['paper'] for r in rows)), drawings=rows,
-                book_path=str(book) if book else None, driver='EXB To PDF.drv', output_graphics='极限图形',
+                scanned_count=len(selected), file_count=len(rows), paper_sizes=paper_sizes, skipped=skipped,
+                paper_counts=counts, drawings=rows, book_by_paper=book_by_paper, books=books,
+                book_path=book, driver='EXB To PDF.drv', output_graphics='极限图形',
                 mapping='自动填满', source='saved_exb_only', published=False)
     return plan, selected
 
 
-def _print(plan, selected, unchanged):
-    rows, book = plan['drawings'], plan['book_path']
+def _print(plan, selected, unchanged, python):
+    rows, books = plan['drawings'], plan['books']
     published, staged = [], []
     with TemporaryDirectory(prefix='caxa-plots-') as temp:
         folder = Path(temp).resolve(strict=True)
@@ -137,10 +173,11 @@ def _print(plan, selected, unchanged):
             with path.open('xb') as stream:
                 stream.write(pdf)
             staged.append((path, Path(row['output_path']), row['pdf_revision']))
-        _verify(folder, rows, bool(book))
-        if book:
-            path = folder / 'book.pdf'
-            staged.append((path, Path(book), exb._revision(path.read_bytes())))
+        _verify(folder, rows, books, python)
+        for i, book in enumerate(books):
+            path = folder / f'book-{i}.pdf'
+            book['pdf_revision'] = exb._revision(path.read_bytes())
+            staged.append((path, Path(book['output_path']), book['pdf_revision']))
         unchanged()
         for _, target, _ in staged:
             _available(target)
@@ -167,18 +204,21 @@ def _print(plan, selected, unchanged):
 
 def caxa_batch_print_pdf(folder_path: str, output_folder: str | None = None, recursive: StrictBool = False,
                          files: list[str] | None = None, group_by_paper: StrictBool = True,
-                         book_name: str | None = None, preview_id: str | None = None) -> dict:
+                         book_name: str | None = None, preview_id: str | None = None,
+                         paper_sizes: list[Literal['A0', 'A1', 'A2', 'A3', 'A4']] | None = None,
+                         book_by_paper: StrictBool = False) -> dict:
     """Preview full EXB plots, then repeat identical arguments with preview_id to print via CAXA 2027 CN + CRX 1.3.
 
     单页标准 A0–A4，自动横竖版，极限图形、自动填满，保留图板线宽颜色。默认源目录/PDF/A3、PDF/A4，
     output_folder 可指定绝对根目录；group_by_paper=false 平放。files 是按顺序的相对路径，子目录需 recursive。
-    book_name 可另存混合幅面合订本（仅文件名.pdf）。只印已保存副本，不覆盖。图板需空闲，期间勿操作。
+    paper_sizes 可筛选如 ["A3","A4"]，book_by_paper=true 按幅面各合订一本，book_name 另存总册（文件名.pdf）。
+    books.pages 从 1 起对应筛选后的 drawings 顺序。只印已保存副本，不覆盖。图板需空闲，期间勿操作。
     先核对路径、图幅、文件列表再确认。结果不明时只查原回执，不要自动重发。
     """
     root = _folder(Path(folder_path).expanduser())
     output = _folder(root / 'PDF' if output_folder is None else Path(output_folder).expanduser())
     with _desktop_operation():
-        plan, selected = _plan(root, output, recursive, files, group_by_paper, book_name)
+        plan, selected = _plan(root, output, recursive, files, group_by_paper, book_name, paper_sizes, book_by_paper)
         if selected is None:
             return plan
         key = exb._revision(json.dumps([plan, files], sort_keys=True).encode())
@@ -188,12 +228,13 @@ def caxa_batch_print_pdf(folder_path: str, output_folder: str | None = None, rec
         def unchanged():
             if _selection(root, recursive, files) != selected:
                 raise ValueError('图纸列表变化，请重新预览。')
-            for row in plan['drawings']:
+            for row in plan['drawings'] + plan['skipped']:
                 batch._read_unchanged(selected[row['file']], row['source_revision'])
 
-        if not runtime_available():
-            return {**plan, 'state': 'batch_blocked', 'reason': '请检查 CAXA_REPORT_PYTHON 的 pypdf、pypdfium2 和 Pillow。'}
+        runtime = runtime_status()
+        if not runtime['available']:
+            return {**plan, 'state': 'batch_blocked', 'reason': runtime['reason']}
         unchanged()
         if preview_id is None:
             return {**plan, 'state': 'preview', 'preview_id': key}
-        return _print(plan, selected, unchanged)
+        return _print(plan, selected, unchanged, runtime['executable'])

@@ -81,11 +81,12 @@ def status(host, crx, names):
     add('read_native_profile', 'inspect_profile_copy')
     add('resize_circles', 'inspect_design_copy', 'resize_circles_copy')
     add('batch_print_pdf', 'inspect_paper_copy', 'plot_pdf_copy')
-    if actions['batch_print_pdf']['available'] and not plot_pdf.runtime_available():
-        actions['batch_print_pdf'] = {'available': False, 'reason': '请检查 CAXA_REPORT_PYTHON 的 pypdf、pypdfium2 和 Pillow。'}
+    plot = plot_pdf.runtime_status()
+    if actions['batch_print_pdf']['available'] and not plot['available']:
+        actions['batch_print_pdf'] = plot
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],
                                     'reason': excel.get('reason') or actions['offline_exb']['reason']}
-    return {**host, 'service': service, 'crx': crx, 'packages': packages, 'excel': excel, 'profile_pdf': pdf,
+    return {**host, 'service': service, 'crx': crx, 'packages': packages, 'excel': excel, 'profile_pdf': pdf, 'plot_pdf': plot,
             'information_component': _info_component(), 'actions': actions,
             'scope': '仅检查运行环境及已连接插件声明的能力，不代表图纸通过校验或 Excel、PDF 已实际导出。'}

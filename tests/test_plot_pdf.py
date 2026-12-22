@@ -1,4 +1,5 @@
 """Batch planning, conflict handling, guarded picker receipts and real PDF readback."""
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -6,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from caxa_mcp import delivery, native, plot_pdf as plot, plot_picker
+from caxa_mcp import delivery, health, native, plot_pdf as plot, plot_picker
 
 
 def paper(data):
@@ -35,12 +36,12 @@ class BatchPlotTests(TestCase):
             self.printed.append(data)
             return dict(paper(data), request_id=uuid4().hex), b'plot:' + data
 
-        def verify(folder, rows, book):
-            if book:
-                (folder/'book.pdf').write_bytes(b'book')
+        def verify(folder, rows, books, python):
+            for i, book in enumerate(books):
+                (folder/f'book-{i}.pdf').write_bytes(b'book' + bytes(book['pages']))
 
         self.sheet = self.mock(native, 'sheet_copy', side_effect=sheet)
-        self.mock(plot, 'runtime_available', return_value=True)
+        self.mock(plot, 'runtime_status', return_value=dict(available=True, executable='python.exe'))
         self.verify = self.mock(plot, '_verify', side_effect=verify)
 
     def mock(self, module, name, **kwargs):
@@ -64,11 +65,74 @@ class BatchPlotTests(TestCase):
         self.assertEqual((root/'A3/甲.pdf').read_bytes(), b'plot:3v')
         self.assertEqual((root/'A3/丙.pdf').read_bytes(), b'plot:3h')
         self.assertEqual((root/'A4/乙.pdf').read_bytes(), b'plot:4h')
-        self.assertEqual((root/'总图.pdf').read_bytes(), b'book')
+        self.assertEqual((root/'总图.pdf').read_bytes(), b'book' + bytes([1, 2, 3]))
         self.assertEqual((self.src/'乙.EXB').read_bytes(), b'4h')
         with self.assertRaises(FileExistsError):
             self.call(**options)
         self.assertEqual(len(self.printed), 3)
+
+    def test_filter_ignores_unselected_conflict_and_preserves_both_orientations(self):
+        existing = self.src/'PDF/A4/乙.pdf'
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b'user')
+        opts = dict(files=['丙.exb', '乙.EXB', '甲.exb'], paper_sizes=['A3'], book_by_paper=True)
+        plan = self.call(**opts)
+        self.assertEqual((plan['scanned_count'], plan['file_count']), (3, 2))
+        self.assertEqual([r['file'] for r in plan['skipped']], ['乙.EXB'])
+        self.assertEqual([r['file'] for r in plan['drawings']], ['丙.exb', '甲.exb'])
+        self.assertEqual(plan['books'][0]['pages'], [1, 2])
+        done = self.call(plan['preview_id'], **opts)
+        self.assertEqual(done['state'], 'batch_verified')
+        self.assertEqual(len(done['published_files']), 3)
+        self.assertEqual(self.printed, [b'3h', b'3v'])
+        self.assertEqual(existing.read_bytes(), b'user')
+        self.assertTrue((self.src/'PDF/A3/A3合订.pdf').exists())
+
+    def test_flat_interleaved_books_and_conflicts(self):
+        opts = dict(files=['甲.exb', '乙.EXB', '丙.exb'], book_name='总册.pdf',
+                    book_by_paper=True, group_by_paper=False)
+        plan = self.call(**opts)
+        self.assertEqual([b['pages'] for b in plan['books']], [[1, 2, 3], [1, 3], [2]])
+        with self.assertRaises(ValueError):
+            self.call(**dict(opts, book_name='A3合订.PDF'))
+        (self.src/'A3合订.exb').write_bytes(b'3h')
+        with self.assertRaises(ValueError):
+            self.call(book_by_paper=True)
+        done = self.call(plan['preview_id'], **opts)
+        self.assertEqual(len(done['published_files']), 6)
+        self.assertEqual((self.src/'PDF/A3合订.pdf').read_bytes(), b'book'+bytes([1, 3]))
+        self.assertEqual((self.src/'PDF/A4合订.pdf').read_bytes(), b'book'+bytes([2]))
+
+    def test_no_match_invalid_filter_and_changed_excluded_files(self):
+        for invalid in [[], ['A3', 'A3'], ['A5']]:
+            with self.assertRaises(ValueError):
+                self.call(paper_sizes=invalid)
+        result = self.call(paper_sizes=['A2'], book_by_paper=True)
+        self.assertEqual(result['reason'], 'no_matching_paper')
+        self.assertNotIn('preview_id', result)
+        self.assertEqual(len(result['skipped']), 3)
+        key = self.call(paper_sizes=['A3'])['preview_id']
+        for changes in [dict(paper_sizes=['A3', 'A0']), dict(paper_sizes=['A3'], book_by_paper=True)]:
+            with self.assertRaises(ValueError):
+                self.call(key, **changes)
+        (self.src/'乙.EXB').write_bytes(b'4changedh')
+        with self.assertRaises(ValueError):
+            self.call(key, paper_sizes=['A3'])
+        self.assertFalse(self.printed)
+        self.assertFalse((self.src/'PDF').exists())
+
+    def test_existing_book_and_skipped_source_change_stop_publication(self):
+        target = self.src/'PDF/A3/A3合订.pdf'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'user')
+        with self.assertRaises(FileExistsError):
+            self.call(book_by_paper=True)
+        self.assertFalse(self.printed)
+        self.verify.side_effect = lambda *_: (self.src/'乙.EXB').write_bytes(b'3newh')
+        with self.assertRaisesRegex(ValueError, 'Source changed'):
+            self.call(self.call(paper_sizes=['A3'])['preview_id'], paper_sizes=['A3'])
+        self.assertEqual(list((self.src/'PDF').rglob('*.pdf')), [target])
+        self.assertEqual(target.read_bytes(), b'user')
 
     def test_flat_selection_and_user_order(self):
         dest = self.parent/'其它目录'/'PDF'
@@ -157,6 +221,23 @@ class BatchPlotTests(TestCase):
 
 
 class DriverTests(TestCase):
+    def test_runtime_fallback_pin_and_diagnostic_without_caxa(self):
+        with (patch.dict(os.environ, CAXA_REPORT_PYTHON=''),
+              patch.object(delivery, '_pdf_python', side_effect=ValueError),
+              patch.object(plot, '_verify') as verify):
+            result = plot.runtime_status()
+            self.assertEqual(result['executable'], plot.sys.executable)
+            verify.assert_called_once()
+            os.environ['CAXA_REPORT_PYTHON'] = 'missing.exe'
+            status = health.status({}, {'state': 'host_not_running'}, [])
+            self.assertFalse(status['plot_pdf']['available'])
+            self.assertIn('CAXA_REPORT_PYTHON', status['plot_pdf']['reason'])
+            self.assertFalse(status['actions']['batch_print_pdf']['available'])
+            verify.assert_called_once()
+        with (patch.dict(os.environ, CAXA_REPORT_PYTHON=plot.sys.executable),
+              patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'{"missing":["pypdfium2"]}'))):
+            self.assertIn('pypdfium2', plot.runtime_status()['reason'])
+
     def test_owner_and_filename_must_match(self):
         with (patch.object(plot_picker, '_filename') as filename,
               patch.object(plot_picker.ctypes.windll.user32, 'GetLastActivePopup', return_value=12),
@@ -202,11 +283,13 @@ class DriverTests(TestCase):
             self.assertEqual([call.args[1] for call in exchange.call_args_list], ['plot_pdf_copy', 'status', 'status', 'status'])
 
     def test_real_pdf_readback_rejects_blank_wrong_producer_and_wrong_size(self):
-        if not plot.runtime_available():
+        runtime = plot.runtime_status()
+        if not runtime['available']:
             self.skipTest('Optional PDF runtime unavailable')
+        python = runtime['executable']
         with TemporaryDirectory() as temp:
             folder = Path(temp)
-            cmd = [str(delivery._pdf_python()), '-I', '-B', '-c', '''
+            cmd = [python, '-I', '-B', '-c', '''
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, NameObject
 for i in range(3):
@@ -221,12 +304,14 @@ for i in range(3):
             subprocess.run(cmd, cwd=folder, check=True, timeout=15)
             rows = [dict(paper_mm=[210, 297], file='样图')]
             with self.assertRaisesRegex(ValueError, 'blank'):
-                plot._verify(folder, rows, False)
+                plot._verify(folder, rows, [], python)
             (folder/'1.pdf').replace(folder/'0.pdf')
             with self.assertRaisesRegex(ValueError, 'EXB To PDF'):
-                plot._verify(folder, rows, False)
+                plot._verify(folder, rows, [], python)
             (folder/'2.pdf').replace(folder/'0.pdf')
             with self.assertRaisesRegex(ValueError, 'expected'):
-                plot._verify(folder, [dict(rows[0], paper_mm=[297, 210])], False)
-            plot._verify(folder, rows, True)
-            self.assertTrue((folder/'book.pdf').is_file())
+                plot._verify(folder, [dict(rows[0], paper_mm=[297, 210])], [], python)
+            with self.assertRaisesRegex(ValueError, 'Invalid book page'):
+                plot._verify(folder, rows, [{'pages': [0]}], python)
+            plot._verify(folder, rows, [{'pages': [1]}, {'pages': [1]}], python)
+            self.assertTrue(all((folder/f'book-{i}.pdf').is_file() for i in range(2)))

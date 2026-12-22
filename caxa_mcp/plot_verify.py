@@ -1,8 +1,16 @@
 """Read back native plots in the optional PDF runtime. No CAD or user paths here."""
 from hashlib import sha256
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import sys
+
+if __name__ == '__main__':
+    modules = {'pypdf': 'pypdf', 'pypdfium2': 'pypdfium2', 'PIL': 'Pillow'}
+    missing = [label for name, label in modules.items() if find_spec(name) is None]
+    if missing:
+        print(json.dumps({'missing': missing}))
+        sys.exit(0)
 
 from pypdf import PdfReader, PdfWriter
 import pypdfium2 as pdfium
@@ -40,28 +48,33 @@ def inspect(path, sizes, *, native=True):
                     bitmap.close()
             finally:
                 rendered.close()
-    return reader, hashes
+    return hashes
 
 
-def run(sizes, book):
-    writer = PdfWriter() if book else None
+def run(sizes, books):
     hashes = []
     for i, size in enumerate(sizes):
         try:
-            reader, rendered = inspect(Path(f'{i}.pdf'), [size])
-            hashes.extend(rendered)
-            if writer is not None:
-                writer.add_page(reader.pages[0])
+            hashes.extend(inspect(Path(f'{i}.pdf'), [size]))
         except Exception as exc:
             return {'error': str(exc)[:300], 'index': i}
-    if writer is not None:
-        target = Path('book.pdf')
-        with target.open('xb') as out:
-            writer.write(out)
-        writer.close()
-        if inspect(target, sizes, native=False)[1] != hashes:
-            raise ValueError('The compiled PDF differs from the individual plots.')
-    return {'verified': len(hashes)}
+    # Only internal page numbers cross the process boundary, never user filenames.
+    for index, pages in enumerate(books):
+        if not pages or any(type(p) is not int or not 1 <= p <= len(sizes) for p in pages):
+            raise ValueError('Invalid book page selection.')
+        target = Path(f'book-{index}.pdf')
+        writer = PdfWriter()
+        try:
+            for page in pages:
+                writer.add_page(PdfReader(Path(f'{page-1}.pdf')).pages[0])
+            with target.open('xb') as out:
+                writer.write(out)
+        finally:
+            writer.close()
+        rendered = inspect(target, [sizes[p-1] for p in pages], native=False)
+        if rendered != [hashes[p-1] for p in pages]:
+            raise ValueError(f'Book {index+1} differs from the individual plots.')
+    return {'verified': len(hashes), 'books': len(books)}
 
 
 if __name__ == '__main__':

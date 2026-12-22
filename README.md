@@ -132,7 +132,16 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 **用 `caxa_batch_print_pdf` 打印完整工程图。** 它走 CAXA 自带的 `EXB To PDF.drv`，不同于下文 `caxa_prepare_delivery` 的 1:1 轮廓核对页。按已保存单页 EXB 的标准图幅（A0–A4）和方向选纸，固定 **输出图形：极限图形；映射关系：自动填满**，图形方向自适应。沿用图板的颜色、线宽等样式，不向实体打印机发送任务。自动填满会缩放，不适合直接按 PDF 量取实物尺寸。
 
-直接对 Agent 说：「把这个文件夹和子目录中的 EXB 全部打印成 PDF，按图幅分开保存，再出一本合订 PDF。」或「只印这两张，直接放在我指定的文件夹里，不分类。」
+直接对 Agent 说：「把这个文件夹和子目录中的 EXB 全部打印成 PDF，按图幅分开保存，再出一本合订 PDF。」或「只印 A3 和 A4，按图幅放两个文件夹，各合订一本，再给我一本全套。」后者可用：
+
+```json
+{
+  "folder_path": "<PROJECT_ROOT>/待印图",
+  "paper_sizes": ["A3", "A4"],
+  "book_by_paper": true,
+  "book_name": "全套图纸.pdf"
+}
+```
 
 | 参数 | 效果 |
 | --- | --- |
@@ -140,11 +149,13 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 | `output_folder` | 默认 `<原图目录>/PDF`；也可指定其他绝对路径。可用已有目录，缺少的目录在输出时创建。 |
 | `group_by_paper` | 默认 `true`：例如 `PDF/A3/端盖.pdf`、`PDF/A4/挡圈.pdf`，同幅横竖版放一起。设为 `false` 时平放在输出目录。 |
 | `recursive`、`files` | `recursive=true` 包含子目录。可用 `files` 指定相对路径列表和合订顺序；不传时按路径排序。扫描范围最多 128 张、256 MiB。 |
-| `book_name` | 可选，如 `全套图纸.pdf`。根目录另存一本，每页保留各自幅面及方向；单张 PDF 仍保留。 |
+| `paper_sizes` | 省略即全部，或指定如 `["A3"]`。对 `files` 选定范围按实际图幅过滤；不按文件名猜测。不接受空列表、重复或未知图幅。 |
+| `book_by_paper` | 默认 `false`。开启后按幅面各出一本，如 `PDF/A3/A3合订.pdf`、`PDF/A4/A4合订.pdf`；平放时分册也放输出根目录。各册保持选图顺序，不拆横竖版。 |
+| `book_name` | 可选，如 `全套图纸.pdf`。根目录另存一本，包含筛选后所有图纸。可与分册同时使用；单张 PDF 仍保留。 |
 
-**使用条件**：服务 1.5 开发版和 CRX 1.3，运行一个空闲的中文版 CAXA 电子图板 2027 x64，保留一个已打开的图页。检查 `caxa_status.actions.batch_print_pdf.available`。需本机已有 `pypdf`、`pypdfium2` 和 `Pillow` 的 Python；可将 `CAXA_REPORT_PYTHON` 指向其 `python.exe`。状态检查不等于驱动和保存框实测通过。旧版 1.4 便携包没有这个入口。
+**使用条件**：服务 1.5 开发版和 CRX 1.3，运行一个空闲的中文版 CAXA 电子图板 2027 x64，保留一个已打开的图页。检查 `caxa_status.actions.batch_print_pdf.available`。需本机已有 `pypdf`、`pypdfium2` 和 `Pillow` 的 Python；可将 `CAXA_REPORT_PYTHON` 指向其 `python.exe`。不启动图板也能从 `caxa_status.plot_pdf` 单独检查整图 PDF 组件。未指定解释器时，先检查默认报表环境，再试 MCP 自身的 Python；若已指定则只检查指定路径，不自动换用其他环境。组件可用不代表驱动和保存框实测通过。旧版 1.4 便携包没有这个入口。
 
-1. Agent 首次调用预览，核对 `paper_counts`、每张 `paper_mm`、方向及 `output_path`。按已指定要求自动核对后，原参数加 `preview_id` 调用。预览不打印、不建输出目录。更改文件、范围、顺序或位置需重新预览。遇到目标重名、已有同名 PDF、多图页、加长或自定义图幅会停止，不覆盖、不猜纸型。
+1. Agent 首次调用预览，核对扫描数 `scanned_count`、实际输出图数 `file_count`、图幅统计 `paper_counts`、跳过清单 `skipped`、每张 `paper_mm`、方向及 `output_path`。`books[].pages` 从 1 起对应筛选后 `drawings` 的顺序；无匹配图纸时返回 `no_matching_paper`，不打印。按已指定要求自动核对后，原参数加 `preview_id` 调用。预览不打印、不建输出目录。更改文件（包括跳过的文件）、范围、顺序或位置需重新预览。遇到目标重名、已有同名 PDF、多图页、加长或自定义图幅会停止，不覆盖、不猜纸型。
 2. 图板依次打开临时副本、显示打印与保存对话框、关闭副本并切回原图。不要同时操作图板。批量期间临时关闭驱动的自动打开 PDF 选项，原来开启时逐张恢复；图板可能记住最近的纸张和打印选项。不读取未保存改动，不写原图。
 3. 逐张检查驱动标识、页数、实际纸幅和非空白渲染；合订本逐页与单张渲染比对。全部核验通过后才开始另存。仅 `state="batch_verified"` 表示整批完成。发布途中目标变化或写入失败，`partial_publication` 列出已写出的 `published_files`。如返回 `outcome_unknown` 或 `cleanup_pending`，不要自动重打，先查原 `request_id` 和图板窗口。
 
@@ -589,7 +600,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_scan_titleblock_templates` | 按标题栏与图框字段分组、比对参照图、为各组准备导表参数 | `folder_path`、`reference_file`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
-| `caxa_batch_print_pdf` | [整图打印、按幅面归档和合订](#exb-批量打印-pdf) | `folder_path`、`output_folder`、`group_by_paper`、`recursive`、`files`、`book_name`、`preview_id` |
+| `caxa_batch_print_pdf` | [整图打印、按幅面归档和合订](#exb-批量打印-pdf) | `folder_path`、`output_folder`、`group_by_paper`、`recursive`、`files`、`paper_sizes`、`book_by_paper`、`book_name`、`preview_id` |
 | `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`expected_title_fields`、`expected_frame_fields`、`block_issues`、`profile_formats`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏、图框和明细核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`expected_title_fields`、`expected_frame_fields`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
