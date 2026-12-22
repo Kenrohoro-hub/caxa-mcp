@@ -206,7 +206,7 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False,
     write_op = 'edit_bom_copy' if bom else 'fill_copy'
     op = 'inspect_copy' if fields is None else write_op
     if design is not None:
-        if design not in ('inspect_design_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy') or bom:
+        if design not in ('inspect_design_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy') or bom:
             raise ValueError('Unsupported design operation.')
         if (fields is None) != (design == 'inspect_design_copy'):
             raise ValueError('Unexpected design payload.')

@@ -1,11 +1,11 @@
 # CAXA 2027 原生 CRX 控制
 
-通过[同一个 MCP 入口](../README.md#本地开发版连接)调用 **CAXA 电子图板 2027 x64** 已加载的 CRX 模块。0.9 能打开 EXB、切回已打开的文档，读取标题栏、图框、明细表和序号对象，以及读取和核对当前页的独立圆。不模拟按键，也不直接改写磁盘上的 EXB。图板仍需运行；不保证完全无窗口或所有文件都不会弹出对话框。**写入只作用于已保存单图页的独立副本**：标题栏、图框字段、明细单元格、普通二维明细行、同幅面图框模板和直接圆直径。另存重读通过后才发布新 EXB，不修改活动图或覆盖原件。
+通过[同一个 MCP 入口](../README.md#本地开发版连接)调用 **CAXA 电子图板 2027 x64** 已加载的 CRX 模块。0.9 能打开 EXB、切回已打开的文档，读取标题栏、图框、明细表和序号对象，以及读取和核对当前页的独立圆。不模拟按键，也不直接改写磁盘上的 EXB。图板仍需运行；不保证完全无窗口或所有文件都不会弹出对话框。**既有图纸只修改已保存单图页的独立副本**：标题栏、图框字段、明细单元格、普通二维明细行、同幅面图框模板和直接圆直径。另存重读通过后才发布新 EXB，不修改活动图或覆盖原件。
 
 ## 一次加载，按路径控制
 
-1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027/CaxaNativeControl.crx`。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
-2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=0.9`，并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
+1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（源码 1.2 的 CRX 1.0），旧包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
+2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.0`（原生新建要求 `draw_copy`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
 3. Agent 将 EXB 的完整路径传给 `caxa_open_drawing`。成功须核对 CAXA 活动文档的路径；`already_open=true` 表示复用已经打开的文档。请求 `zoom_extents` 不会在 CRX 路线上发送按键。可明确选择 `use_window=true` 使用旧窗口路线，但 CRX 不可用或结果未知时不会自动切换。
 4. Agent 调用 `caxa_native_query`，用 `expected_path` 和 `expected_space` 核对读图结果。最多扫描 4096 个图元、返回 64 个独立圆，不遍历图块；数值按图纸坐标单位。查询不切图，路径或页名不符时不返回圆数据。
 5. 如需和文件逐圆核对，调用 `caxa_native_verify_circles`，传 `file_path` 和 `caxa_inspect_exb` 查到的 `space_id`。这一步需要[可选的 `ezexb` 依赖](../README.md#原生-exb-改孔径本地开发版)。`circles_verified` 只证明路径、图纸空间和独立圆匹配，不表示标注或其他图元均已核对。
@@ -87,7 +87,12 @@
 - 开发版：离线目录与装配按内容复用解析，真实 stdio 的 RS250 三张样图翻页时复用 3/3。`caxa_compare_drawing_sets` 已用 S00-000 两组各四张样图副本验证：各一次新增、移除、改名，共六条上级引用路径；复核了翻页和 Excel 的四张表，输入未变。只比可读字段，非全图。
 - `caxa_read_technical_requirements` 离线读单图及目录。实测 HM-00-0004 的多行文字、HM-00-0001 的图块正文（插入 51，文字 49）和 HM-00 未置入图块排除，另测坏图、中文检索和翻页。图块文字不是已确认原生对象，不允许据此直接改写。
 - `caxa_analyze_assembly` 可另存完整用量工作簿；已在真实 MCP 验收四张表、按一行翻页仍导出完整内容、超长数值保留和原图不变。服务 1.1.0 共 45 个工具，1.0.0 便携包未更改。
-- 待续：技术要求写回，原生参数化绘图与批量交付。保留 CRX 原有单页及文字关联保护；尚无后台独立 EXB 写入、自动重编号、全图渲染或不明回执自动续发。
+
+## 服务 1.2 / 原生绘图（开发中，CRX 1.0）
+
+- [新建原生 EXB](../README.md#用-crx-新建原生-exb源码-12)：`drawing.inc` 在独立数据库内直接创建直线、圆、圆弧、单行文字，或基于现有 EXB 追加。`native_drawing.py` 绑定预览并逐个核对读回值，不经过 DXF。目标数据库必须只有一页。空白库应为零图元；圆弧按起始方向和逆时针扫角核验，兼容终点 360° 重开为近零。
+- 真实 stdio 连接限定测试实例：新建 8 个图元（含中文），新图作为底图追加一个圆，另存前后独立圆 2 → 3。两图转存后原生重读 8/9 个图元。测试模块限指定启动参数、进程环境和样图副本；未替换日常模块或此前的便携包。
+- 待续：参数化出图、技术要求写回和批量交付。保留单页及文字关联保护；不自动重编号、不重发未知请求，原生写入仍需要图板进程。
 
 ## 构建
 
@@ -97,7 +102,7 @@
 
 ```powershell
 ./native/build.ps1 -CheckOnly
-./native/build.ps1
+./native/build.ps1 -Candidate
 ```
 
-构建产物为 `build/native-2027/CaxaNativeControl.crx`。`tests/test_native_bridge.py` 用 Windows 本机命名管道、测试对端和真实 MCP 连接检查请求及回执；不代替图板内加载和读图验收。
+`-Candidate` 构建到 `build/native-2027-candidate/CaxaNativeControl.crx`；未指定时写入 `build/native-2027/`，不要覆盖仍在使用的旧模块。`tests/test_native_bridge.py` 用 Windows 本机命名管道、测试对端和真实 MCP 连接检查请求及回执；不代替图板内加载和读图验收。

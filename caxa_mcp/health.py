@@ -37,7 +37,7 @@ def status(host, crx, names):
         build = dict(line.split(': ', 1) for line in manifest.read_text('ascii',errors='replace').splitlines() if ': ' in line)
     service = {'version': __version__, 'tool_count': len(names), 'directory': str(root),
                'executable': sys.executable, 'python': platform.python_version(),
-               'build_commit': build.get('Server commit'), 'expected_crx': '0.9',
+               'build_commit': build.get('Server commit'), 'expected_crx': '1.0',
                'manifest_consistent': (build.get('Service version') == __version__ and
                                        build.get('MCP tools') == str(len(names))) if build else None}
     packages = _packages()
@@ -66,6 +66,7 @@ def status(host, crx, names):
     add('fill_title', 'inspect_copy', 'fill_copy')
     add('edit_bom', 'inspect_copy', 'edit_bom_copy')
     add('edit_rows', 'inspect_design_copy', 'audit_links_copy', 'edit_rows_copy')
+    add('create_native_exb', 'draw_copy')
     add('resize_circles', 'inspect_design_copy', 'resize_circles_copy')
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],

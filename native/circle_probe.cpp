@@ -262,6 +262,7 @@ void callouts(std::ostringstream& out, CRxDbBlockTableRecord& space) {
 }
 
 #include "design.inc"
+#include "drawing.inc"
 
 std::string sheet_snapshot(CRxDbDatabase* db, const wchar_t* filename, bool design = false) {
     auto id = db->currentSpaceId();
@@ -472,12 +473,18 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, cons
             throw QueryError{"staged_copy_unavailable"};
         auto active = manager->mdiActiveDocument();
         std::string data;
+        const bool drawing = op == "draw_copy";
+        const bool blank = drawing && changes.compare(0, 4, L"NEW\n") == 0;
+        int prior = 0, added = 0;
         {
-            CRxDbDatabase db(false, true);
-            check(db.readDwgFile(path.c_str()), "read_staged_exb");
+            CRxDbDatabase db(blank, !blank);
+            if (!blank) check(db.readDwgFile(path.c_str()), "read_staged_exb");
             if (changes.empty()) data = sheet_snapshot(&db, path.c_str(), design);
             else {
-                fill_page(db, changes, op, dir);
+                if (drawing) {
+                    prior = drawing_rows(db, 0, nullptr);
+                    added = draw_primitives(db, changes, blank);
+                } else fill_page(db, changes, op, dir);
                 if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
                 check(db.saveAs(dest.c_str(), false, op == "audit_links_copy" ? CRxDb::kEXB_VER_2007 : CRxDb::kEXB_CURRENT), "save_new_exb");
             }
@@ -485,7 +492,16 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, cons
         if (!changes.empty()) {
             CRxDbDatabase reopened(false, true);
             check(reopened.readDwgFile(dest.c_str()), "reopen_new_exb");
-            data = sheet_snapshot(&reopened, dest.c_str(), design);
+            data = sheet_snapshot(&reopened, dest.c_str(), design || drawing);
+            if (drawing) {
+                std::ostringstream out;
+                out.imbue(std::locale::classic());
+                out << std::setprecision(17) << data << ",\"prior_count\":" << prior << ",\"drawn\":[";
+                if (drawing_rows(reopened, prior, &out) != prior + added) throw QueryError{"wrong_drawing_count"};
+                out << ']';
+                check_size(out);
+                data = out.str();
+            }
         }
         if (manager->mdiActiveDocument() != active) throw QueryError{"active_document_changed"};
         return data;

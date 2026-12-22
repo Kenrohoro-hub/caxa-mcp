@@ -79,6 +79,23 @@ graph TD
 
 ---
 
+## 用 CRX 新建原生 EXB（源码 1.2）
+
+使用 CAXA 2027 x64 和 [CRX 1.0 候选模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
+
+`caxa_create_native_exb` 接收 `output_path`（新文件的绝对路径）和 `entities`。第一次只预览；核对内容后，原样带回 `preview_id` 才写图。例如：
+
+```json
+[
+  {"type":"line","start":[0,0],"end":[80,0]},
+  {"type":"circle","center":[15,25],"radius":6},
+  {"type":"arc","center":[40,25],"radius":12,"start_angle":270,"end_angle":360},
+  {"type":"text","insert":[26,8],"height":3.5,"text":"安装板 A"}
+]
+```
+
+点为二维图纸坐标，角度以度为单位，按逆时针递增；整圆用 `circle`。每次 1–64 项，编码后至多 4000 字节。可传 `template_path` 以已保存、无签批的单页 EXB 为底图追加，不是替换图框的 `.cfm`。底图、图元或路径变化须重新预览。保存后用 CRX 重新打开，核对新增图元、原有独立圆、表和框线；不检查底图所有几何或排版，不更新既有标注。不会覆盖原图或激活目标文档。回执不明时只查原请求，不重发。
+
 ## EXB 标题栏、图框与明细表（开发版）
 
 - `caxa_inspect_drawing_info(file_path, space_name, source)`：分别列出标题栏和图框的原始字段，含图号等同名项、比例、明细表目录和序号组。`source="offline"` 默认读磁盘；多页时必须指定准确的 `space_name`。离线仅识别图纸空间直接插入的 `*TITLE`、`*FRAME` 块，未发现不等同于没有。`source="native"` 读 CAXA 2027 已打开的指定 EXB 活动页，需加载支持 `read_sheet` 的 CRX；不会自动切图或回退。原生空序号见 `unresolved_groups`；超过 8192 个直接图元看 `callouts_truncated`。

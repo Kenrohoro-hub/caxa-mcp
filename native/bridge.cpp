@@ -69,14 +69,14 @@ std::string dispatch(const std::string& msg) {
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos)))
         return wrap(zero, field("bad_request"));
     const bool needsPath = op == "open" || op == "sheet";
-    const bool writeCopy = op == "fill_copy" || op == "edit_bom_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy" || op == "audit_links_copy";
+    const bool writeCopy = op == "draw_copy" || op == "fill_copy" || op == "edit_bom_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy" || op == "audit_links_copy";
     const bool copy = op == "inspect_copy" || op == "inspect_design_copy" || writeCopy;
     if ((needsPath || writeCopy) != (newline != std::string::npos)) return wrap(key, field("bad_request"));
     auto path = newline != std::string::npos ? decode_utf8(msg.substr(newline + 1)) : std::wstring();
     if (writeCopy && (path.empty() || path.find(L'\r') != std::wstring::npos)) return wrap(key, field("bad_request"));
     if (needsPath && !valid_path(path)) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\"],\"plugin_version\":\"0.9\"");
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\"],\"plugin_version\":\"1.0\"");
     if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath && !copy)) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }

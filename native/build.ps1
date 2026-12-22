@@ -1,6 +1,6 @@
 #Requires -Version 7
 [CmdletBinding()]
-param([string]$CaxaRoot, [string]$MsBuildPath, [switch]$CheckOnly)
+param([string]$CaxaRoot, [string]$MsBuildPath, [switch]$CheckOnly, [switch]$Candidate)
 $ErrorActionPreference = 'Stop'
 if (!$CaxaRoot) {
     if ($env:CAXA_PATH) {
@@ -39,6 +39,10 @@ if (!$MsBuildPath -or !(Test-Path -LiteralPath $MsBuildPath -PathType Leaf)) {
 }
 Write-Host "MSBuild: $MsBuildPath"
 $argsList = @((Join-Path $PSScriptRoot 'NativeProbe.vcxproj'), '/nologo', '/v:minimal', '/p:Configuration=Release', '/p:Platform=x64', "/p:CaxaCrxSdk=$sdk")
+if ($Candidate) {
+    $out = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../build/native-2027-candidate'))
+    $argsList += @("/p:OutDir=$out/", "/p:IntDir=$out/obj/")
+}
 $argsList += if ($CheckOnly) { '/t:ProbeToolchain' } else { '/t:Build' }
 & $MsBuildPath @argsList
 $rc = $LASTEXITCODE
