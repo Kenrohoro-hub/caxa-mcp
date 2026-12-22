@@ -4,8 +4,8 @@
 
 ## 一次加载，按路径控制
 
-1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（服务 1.4 开发版配套 CRX 1.2），旧版 1.0 便携包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
-2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.2`（原生新建要求 `draw_copy`，清空字段要求 `explicit_clear`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
+1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（服务 1.5 开发版配套 CRX 1.3），旧版 1.0 便携包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
+2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.3`（原生新建要求 `draw_copy`，清空字段要求 `explicit_clear`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
 3. Agent 将 EXB 的完整路径传给 `caxa_open_drawing`。成功须核对 CAXA 活动文档的路径；`already_open=true` 表示复用已经打开的文档。请求 `zoom_extents` 不会在 CRX 路线上发送按键。可明确选择 `use_window=true` 使用旧窗口路线，但 CRX 不可用或结果未知时不会自动切换。
 4. Agent 调用 `caxa_native_query`，用 `expected_path` 和 `expected_space` 核对读图结果。最多扫描 4096 个图元、返回 64 个独立圆，不遍历图块；数值按图纸坐标单位。查询不切图，路径或页名不符时不返回圆数据。
 5. 如需和文件逐圆核对，调用 `caxa_native_verify_circles`，传 `file_path` 和 `caxa_inspect_exb` 查到的 `space_id`。这一步需要[可选的 `ezexb` 依赖](../README.md#原生-exb-改孔径本地开发版)。`circles_verified` 只证明路径、图纸空间和独立圆匹配，不表示标注或其他图元均已核对。
@@ -115,6 +115,13 @@
 
 - 2026-12-22：[Windows x64 升级包](../README.md#windows-x64-便携包)来自提交 `3d38ece`，服务 `1.4.0.dev0`、CRX `1.2`、内置 Python `3.14.11`。最终 ZIP 经完整性检查，30 个应用文件与提交一致，插件与候选构建逐字节一致。独立中文路径解压后，从其他目录启动，验证配置、版本、清单、51 个工具和改号、清空、批量明细参数。包内运行时能区分“序号”和“编 号”。
 - 离线验收通过：DXF 四孔改径、EXB 41 个圆及 8 行明细、标注复核、双图比较、高亮定位、18 份装配样图反查及本机 Excel 导出。Excel 使用本机额外报表组件。验收时图板未运行，原生写入依据上面的隔离实测；未在第二台电脑部署或用解压版实测图板写入。
+
+## 服务 1.5 / 原生整图批量打印（源码 1.5.0.dev0，CRX 1.3）
+
+- [打印和保存示例](../README.md#exb-批量打印-pdf)。主入口 52 个工具，协议 2。候选 CRX 编译通过，`python -B -X utf8 -m unittest discover -s tests -q` 通过 203 项。`inspect_paper_copy` 在独立库装入后立即读取图幅枚举、横竖、加长系数和纸张宽高，服务核对标准尺寸，不按文件名或比例猜纸型。`plot_pdf_copy` 只打开请求号对应的临时副本。不要将其他读表流程的缓存尺寸用于选纸。
+- CRX 检查图板注册的打印命令、文档、窗口、设备名、型号和端口，设置极限图形及自动填满。MCP 只在图板所属保存框的初始文件名与随机副本吻合后填入指定临时路径并复读。绕开全局按键和系统默认打印机。驱动自动打开 PDF 会使查看器锁住临时文件；逐张暂时取消该选项并按原值恢复。只在文件释放、文档路径和 MDI 子窗口一致后正常关闭副本，复查原活动文档。该版本的 `documentCount()` 曾在关图后保留旧计数，不能单独据此判断恢复成功。
+- 隔离验收：本机中文 CAXA 2027 x64、带进程守卫的同源 CRX 1.3、Pulse 保存框。经主 MCP stdio 预览和执行，官方 RS250-2、10、4、12 副本交错输出 A3 竖、A4 横、A3 横、A4 竖。默认分组各两张，四页合订本逐页渲染与单张相同，另一次指定已有目录按反序选两张平放。图框、尺寸、标题栏和剖面均已目视检查，输入字节与原样图一致，恢复 Pic8，测试实例正常退出。测试临时加载项已撤销。
+- 边界：非后台无窗口打印。原生 Windows 文件选择框的控件识别有测试，但本机实测用的是 Pulse；未在另一台电脑、其他语言或自定义打印界面验收。多页、加长及自定义图幅不放行。候选构建不替换日常模块；现有 1.4 便携包不含打印功能。
 
 ## 构建
 

@@ -1,13 +1,15 @@
 # CAXA MCP 便携版（Windows x64）
 
-服务版本和工具数见 `BUILD-INFO.txt`，插件版本 1.2。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.2。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
+服务版本和工具数见 `BUILD-INFO.txt`，插件版本 1.3。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.3。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
 
 ## 在另一台电脑上使用
 
 1. **完整解压** ZIP 到本机，例如 `D:\工具\CAXA-MCP-Portable`，保留 `runtime` 和 `crx` 目录。不要在 ZIP 内直接双击执行。
 2. **连接 Agent。** 双击 `run-app.cmd`，复制它按当前电脑路径生成的 `[mcp_servers.caxa]` 配置到 Codex 的 MCP 配置文件 `config.toml`。如果已有 `caxa` 条目，替换原条目，不要重复添加。保存后重新连接 Codex。该脚本只输出配置，不自动改设置、不启动图板。移动文件夹后重新生成配置。
 3. **按需要连接 CAXA。** 只做离线 DXF 出图、改孔或离线 EXB 查圆、读字段和统计明细时，可跳过这一步。要打开 EXB、读当前页、使用 `native_file` 或填写副本，启动 **CAXA 电子图板 2027 x64**，在「文件 → 模块管理器 → 指定文件」加载 `crx/CaxaNativeControl.crx`；已经加载旧模块时先卸载旧模块。只勾「加载」，不必设置永久自动加载。开启新的图板会话后如未加载，再加载一次。
-4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.2`。只有新版 MCP 接通后才会出现新工具。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.3`。只有新版 MCP 接通后才会出现新工具。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+
+**整图批量打印**：`caxa_batch_print_pdf` 需要中文版 CAXA 2027、CRX 1.3 和自带的 `EXB To PDF.drv`。另需本机有 `pypdf`、`pypdfium2`、`Pillow` 的报表 Python（可配置 `CAXA_REPORT_PYTHON`，非包内运行时），先检查 `caxa_status.actions.batch_print_pdf`。保留一个图页打开，打印期间勿操作图板。默认按单页标准图幅和横竖方向选纸，极限图形、自动填满，输出到原图目录 `PDF/A3`、`PDF/A4` 等。`output_folder` 可另选绝对路径，`group_by_paper=false` 平放，`book_name` 可另存合订本。先预览，核对清单后原参数附 `preview_id` 执行，不覆盖。旧版轮廓 PDF 与整图打印是两个入口。
 
 原生新建 EXB 需要 `draw_copy`。CRX 1.1 另支持对齐和直径尺寸、中心线和矩形剖面细线。简单轮廓可用 `caxa_inspect_native_profile` 重读；定位图可选 `source="native_file"`，不显示标注与文字。用 `caxa_create_native_exb` 先预览线、圆、弧或文字，核对后带 `preview_id` 另存，不能覆盖已有文件。
 

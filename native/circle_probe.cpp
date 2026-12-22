@@ -12,6 +12,7 @@
 #include <cwchar>
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 #include <iomanip>
 #include <locale>
 #include <memory>
@@ -265,6 +266,42 @@ void callouts(std::ostringstream& out, CRxDbBlockTableRecord& space) {
 #include "design.inc"
 #include "drawing.inc"
 
+// Only call immediately after loading this particular database. getPaperSize alone
+// is not reliable when a different document has subsequently been loaded.
+std::string paper_snapshot(CRxDbDatabase& db, const wchar_t* path, std::wstring& paper, bool& landscape) {
+    CRxDbPaperTable* raw = nullptr;
+    check(db.getPaperTable(raw, CRxDb::kForRead), "open_paper_table");
+    if (!raw) throw QueryError{"paper_table_unavailable"};
+    const std::unique_ptr<CRxDbPaperTable, Close> papers(raw);
+    if (papers->getPaperCount() != 1) throw QueryError{"single_paper_required"};
+    CRxDbPaperTableRecord* record = nullptr;
+    check(crxdbOpenObject(record, papers->CurrentPaperId(), CRxDb::kForRead), "open_paper");
+    if (!record) throw QueryError{"paper_record_unavailable"};
+    const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
+    CDraft::PaperSizeDescription size = CDraft::ePaperSizeCustom;
+    CDraft::Paper_Direction direction = {};
+    double w = 0, h = 0, scale = 0;
+    LONG longer = -1;
+    page->getPaperSizeDescription(size);
+    page->getPaperDirection(direction);
+    page->getPaperLongerQuot(longer);
+    page->getPaperScale(scale);
+    page->getPaperSize(w, h);
+    if (size < CDraft::ePaperSizeA0 || size > CDraft::ePaperSizeA4 || (size - 6000) % 10 || longer != 0 ||
+        (direction != CDraft::ePaperDirHor && direction != CDraft::ePaperDirVer)) throw QueryError{"unsupported_paper"};
+    paper = L"A" + std::to_wstring((size - 6000) / 10);
+    landscape = direction == CDraft::ePaperDirHor;
+    if (!std::isfinite(w) || !std::isfinite(h) || !std::isfinite(scale) || w <= 0 || h <= 0 || scale <= 0)
+        throw QueryError{"invalid_paper_size"};
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(17) << "\"state\":\"sheet_read\",\"document_path\":" << quote(path)
+        << ",\"paper_count\":1,\"paper_code\":" << size << ",\"direction\":" << direction
+        << ",\"longer\":" << longer << ",\"paper_scale\":" << scale
+        << ",\"paper_mm\":[" << w << ',' << h << ']';
+    return out.str();
+}
+
 std::string sheet_snapshot(CRxDbDatabase* db, const wchar_t* filename, bool design = false) {
     auto id = db->currentSpaceId();
     CRxDbBlockTableRecord* block = nullptr;
@@ -471,7 +508,24 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload, const std::string
 
 // The client stages bytes under the request UUID. CRX cannot choose a user output path,
 // mutate the active document, or overwrite the source. Only the client can publish a new file.
-std::string sheet_copy(const std::string& key, const std::wstring& changes, const std::string& op) {
+#include "plot.inc"
+
+UINT_PTR plot_owner() { return reinterpret_cast<UINT_PTR>(plot::owner.load()); }
+
+std::string advance_plot() {
+    auto& job = plot::current;
+    if (!job) return {};
+    std::string result;
+    try { result = job->tick(); }
+    catch (...) {
+        job->error = "print_host_exception";
+        if (!job->sending) result = job->finish(false);
+    }
+    if (!result.empty()) { plot::owner = nullptr; job.reset(); }
+    return result;
+}
+
+std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstring& changes, const std::string& op) {
     const bool design = op == "inspect_design_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy";
     try {
         auto manager = crxDocManager;
@@ -480,7 +534,11 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, cons
         const auto n = GetTempPathW(MAX_PATH, temp);
         if (!n || n >= MAX_PATH) throw QueryError{"temporary_path_unavailable"};
         auto dir = std::wstring(temp) + L"caxa-sheet-" + std::wstring(key.begin(), key.end());
-        const auto path = dir + L"\\input.exb", output = dir + L"\\saved", dest = output + L"\\result.exb";
+        const bool printing = op == "plot_pdf_copy";
+        const auto stem = printing ? L"plot-" + std::wstring(key.begin(), key.end()) : std::wstring(L"input");
+        const auto path = dir + L"\\" + stem + L".exb", output = dir + L"\\saved", dest = output + L"\\result.exb";
+        std::wstring paper;
+        bool landscape = false;
         const auto flags = GetFileAttributesW(dir.c_str()), attrs = GetFileAttributesW(path.c_str());
         if (flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_DIRECTORY) ||
             (flags & FILE_ATTRIBUTE_REPARSE_POINT) || attrs == INVALID_FILE_ATTRIBUTES ||
@@ -494,7 +552,8 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, cons
         {
             CRxDbDatabase db(blank, !blank);
             if (!blank) check(db.readDwgFile(path.c_str()), "read_staged_exb");
-            if (op == "inspect_profile_copy") {
+            if (printing || op == "inspect_paper_copy") data = paper_snapshot(db, path.c_str(), paper, landscape);
+            else if (op == "inspect_profile_copy") {
                 data = sheet_snapshot(&db, path.c_str(), true);
                 std::ostringstream out;
                 out.imbue(std::locale::classic());
@@ -512,6 +571,11 @@ std::string sheet_copy(const std::string& key, const std::wstring& changes, cons
                 if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
                 check(db.saveAs(dest.c_str(), false, op == "audit_links_copy" ? CRxDb::kEXB_VER_2007 : CRxDb::kEXB_CURRENT), "save_new_exb");
             }
+        }
+        if (printing) {
+            if (manager->mdiActiveDocument() != active) throw QueryError{"active_document_changed"};
+            if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
+            return plot::begin(dispatcher, path, output + L"\\result.pdf", paper, landscape, data);
         }
         if (!changes.empty()) {
             CRxDbDatabase reopened(false, true);

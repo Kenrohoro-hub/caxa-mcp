@@ -124,8 +124,19 @@ def _submit(host: dict, key: str, op: str, path: Path | None = None, *, fields: 
             receipt = _exchange(pid, op, key, path=path) if path is not None else _exchange(pid, op, key)
     except PipeFailure as e:
         return {'state': 'outcome_unknown' if e.attempted else 'not_started', 'reason': e.state, 'request_id': key, 'pid': pid}
-    deadline = time.monotonic() + 12
+    printing = op == 'plot_pdf_copy'
+    accepted = False
+    deadline = time.monotonic() + (55 if printing else 12)
     while receipt['state'] in ('queued', 'running') and time.monotonic() < deadline:
+        if printing and not accepted and receipt.get('pdf_owner'):
+            from . import plot_picker
+            folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
+            try:
+                accepted = plot_picker.accept(pid, receipt['pdf_owner'], folder / f'plot-{key}.exb',
+                                              folder / 'saved' / 'result.pdf')
+            except (pywintypes.error, OSError, ValueError) as exc:
+                return {'state': 'outcome_unknown', 'reason': 'pdf_picker_unverified', 'detail': str(exc)[:240],
+                        'request_id': key, 'pid': pid}
         time.sleep(.12)
         try:
             receipt = _exchange(pid, 'status', key)
@@ -136,7 +147,8 @@ def _submit(host: dict, key: str, op: str, path: Path | None = None, *, fields: 
             receipt = _exchange(pid, 'cancel_queued', key)
         except PipeFailure:
             return {'state':'outcome_unknown', 'request_id':key, 'pid':pid}
-    if receipt['state'] == 'unknown_request':
+    if (receipt['state'] == 'unknown_request' or
+            (printing and (receipt['state'] in ('queued', 'running') or (receipt['state'] == 'sheet_read' and not accepted)))):
         return {**receipt, 'state': 'outcome_unknown'}
     return receipt
 
@@ -199,16 +211,16 @@ def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
 
 def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, require_clear: bool = False,
                design: str | None = None, template: bytes | None = None) -> tuple[dict, bytes | None]:
-    """Use a detached database. No user file path crosses this operation's pipe boundary."""
+    """Stage only bytes. Plotting opens the temporary copy; other operations stay detached."""
     status = caxa_native_status()
     if status['state'] != 'ready':
         return {**status, 'execution': 'not_started'}, None
     write_op = 'edit_bom_copy' if bom else 'fill_copy'
     op = 'inspect_copy' if fields is None else write_op
     if design is not None:
-        if design not in ('inspect_design_copy', 'inspect_profile_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy') or bom:
+        if design not in ('plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy') or bom:
             raise ValueError('Unsupported design operation.')
-        if (fields is None) != (design in ('inspect_design_copy', 'inspect_profile_copy')):
+        if (fields is None) != (design in ('plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy')):
             raise ValueError('Unexpected design payload.')
         op = design
     if (template is not None) != (op == 'replace_frame_copy'):
@@ -225,9 +237,10 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
         return {'state': 'not_started', 'reason': 'plugin_update_required'}, None
     key = uuid4().hex
     folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
-    staged = folder / 'input.exb'
+    printing = op == 'plot_pdf_copy'
+    staged = folder / (f'plot-{key}.exb' if printing else 'input.exb')
     frame = folder / 'template.cfm'
-    result = folder / 'saved' / 'result.exb'
+    result = folder / 'saved' / ('result.pdf' if printing else 'result.exb')
     folder.mkdir()
     reply = None
     in_flight = False
@@ -252,6 +265,13 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
                                                or frame.read_bytes() != template))
                 or exb_workflow._read_bytes(staged) != data):
             raise ValueError('Unexpected or changed CRX working copy. No output published.')
+        if printing:
+            if (not _same_path(reply.pop('pdf_path', None), result) or result.stat().st_nlink != 1
+                    or reply.get('driver') != 'EXB To PDF.drv' or reply.get('restored') is not True
+                    or reply.get('output_mode') != 'extents' or reply.get('mapping') != 'fit'
+                    or result.stat().st_size > 128 * 1024 * 1024):
+                raise ValueError('Unverified CAXA PDF receipt. No output published.')
+            return reply, result.read_bytes()
         return reply, exb_workflow._read_bytes(result) if fields is not None else None
     finally:
         # A timeout or interrupted client does not stop the CAXA callback. Leave its files alone.

@@ -14,7 +14,9 @@
 
 std::string query_current_circles();
 std::string read_sheet(const std::wstring& path);
-std::string sheet_copy(const std::string& key, const std::wstring& changes, const std::string& op);
+std::string advance_plot();
+UINT_PTR plot_owner();
+std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstring& changes, const std::string& op);
 std::string open_exb(const std::wstring& path);
 namespace {
 const wchar_t* kClass = L"CaxaMcpProbe.Dispatch.2";
@@ -70,16 +72,20 @@ std::string dispatch(const std::string& msg) {
         return wrap(zero, field("bad_request"));
     const bool needsPath = op == "open" || op == "sheet";
     const bool writeCopy = op == "draw_copy" || op == "fill_copy" || op == "edit_bom_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy" || op == "audit_links_copy";
-    const bool copy = op == "inspect_profile_copy" || op == "inspect_copy" || op == "inspect_design_copy" || writeCopy;
+    const bool copy = op == "plot_pdf_copy" || op == "inspect_paper_copy" || op == "inspect_profile_copy" || op == "inspect_copy" || op == "inspect_design_copy" || writeCopy;
     if ((needsPath || writeCopy) != (newline != std::string::npos)) return wrap(key, field("bad_request"));
     auto path = newline != std::string::npos ? decode_utf8(msg.substr(newline + 1)) : std::wstring();
     if (writeCopy && (path.empty() || path.find(L'\r') != std::wstring::npos)) return wrap(key, field("bad_request"));
     if (needsPath && !valid_path(path)) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\"],\"plugin_version\":\"1.2\"");
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\"],\"plugin_version\":\"1.3\"");
     if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath && !copy)) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
+        if (activeOp == "plot_pdf_copy" && phase == Phase::running) {
+            const auto owner = plot_owner();
+            if (owner) return wrap(key, field("running") + ",\"pdf_owner\":" + std::to_string(owner));
+        }
         return wrap(key,phase == Phase::final ? receipt : field(phase == Phase::queued ? "queued" : "running"));
     }
     if (op != "query" && !needsPath && !copy) return wrap(key, field("unknown_request"));
@@ -100,10 +106,20 @@ void execute_job(void* cookie) {
     if (op == "query") result = query_current_circles();
     else if (op == "open") result = open_exb(path);
     else if (op == "sheet") result = read_sheet(path);
-    else result = sheet_copy(key, path, op);
+    else result = sheet_copy(window, key, path, op);
+    if (op == "plot_pdf_copy" && result.empty()) return;
     {Concurrency::critical_section::scoped_lock lock(guard); receipt=std::move(result); phase=Phase::final; --pendingCallbacks;}
 }
 LRESULT CALLBACK process(HWND hwnd, UINT msg, WPARAM stamp, LPARAM arg) {
+    if (msg == WM_TIMER && stamp == 1) {
+        auto result = advance_plot();
+        if (!result.empty()) {
+            KillTimer(hwnd, 1);
+            Concurrency::critical_section::scoped_lock lock(guard);
+            receipt = std::move(result); phase = Phase::final; --pendingCallbacks;
+        }
+        return 0;
+    }
     if (msg != kRun) return DefWindowProcW(hwnd,msg,stamp,arg);
     {Concurrency::critical_section::scoped_lock lock(guard); if (stamp != generation || phase != Phase::queued || pendingCallbacks) return 0; ++pendingCallbacks;}
     try {
