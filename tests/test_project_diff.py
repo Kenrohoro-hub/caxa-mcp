@@ -72,6 +72,36 @@ class ProjectDiffTests(TestCase):
         self.assertIn('unresolved_bom', {i['issue'] for i in r['issues']['items']})
         self.assertFalse(any(i['side'] == 'after' and i['number'] == 'C' for i in r['impacts']['items']))
 
+    def test_renumber_history_separates_link_and_later_quantity(self):
+        self.put(self.new, 'B', 'B', [row('D','1')])
+        (self.new/'C.exb').unlink()
+        self.put(self.new, 'D', 'D')
+        manifest = self.new/'changes.json'
+        def entry(a,b):
+            old, new = self.old/(a+'.exb'), self.new/(b+'.exb')
+            return dict(file=old.name, output_name=new.name, old_number=a, number=b,
+                        source_revision=self.records[old]['revision'], output_revision=self.records[new]['revision'])
+        plan = dict(operation='renumber_drawing_set', number_map={'C':'D'}, drawings=[entry('C','D'),entry('B','B')])
+        manifest.write_text(json.dumps(plan),'utf8')
+        result = self.compare(renumber_manifest=str(manifest))
+        self.assertEqual(result['counts'], {'renumbered':1, 'reference_updated':1})
+        self.assertEqual(result['changed_numbers'],2)
+        self.assertEqual(result['impacts']['count'],6)
+        self.put(self.new, 'B', 'B', [row('D','5')])
+        result = self.compare(renumber_manifest=str(manifest))
+        self.assertEqual(result['counts']['bom_row'],1)
+        item = next(c for c in result['changes']['items'] if c.get('changed_columns') == ['数量'])
+        self.assertEqual(item['after']['数量'],'5')
+        self.assertIn('changed_since_renumber',[i['issue'] for i in result['issues']['items']])
+        for bad in (dict(plan,drawings=plan['drawings']*2),dict(plan,number_map={'C':'X'})):
+            manifest.write_text(json.dumps(bad),'utf8')
+            with self.assertRaises(ValueError):
+                self.compare(renumber_manifest=str(manifest))
+        manifest.write_text(json.dumps(plan),'utf8')
+        self.put(self.old,'B','B',[row('C','7')])
+        with self.assertRaises(ValueError):
+            self.compare(renumber_manifest=str(manifest))
+
     def test_cycle_is_bounded_and_reported(self):
         self.put(self.new, 'C', 'C', [row('A', '1')])
         r = self.compare()

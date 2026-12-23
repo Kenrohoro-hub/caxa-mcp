@@ -90,6 +90,7 @@ struct Job {
     std::wstring path, pdf, paper;
     bool landscape = false;
     HWND frame = nullptr, mdi = nullptr, original = nullptr, child = nullptr;
+    std::wstring previousPath, previousCaption;
     CRxApDocument *previous = nullptr, *doc = nullptr;
     enum Step { setup, properties, configured, picker, finished, closing } step = setup;
     HWND printDialog = nullptr;
@@ -165,7 +166,14 @@ struct Job {
         const auto now = GetTickCount64();
         if (step == closing) {
             if (!IsWindow(child) && crxDocManager->mdiActiveDocument() == previous &&
-                (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0) == original) return finish(true);
+                (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0) == original) {
+                if (!IsWindowEnabled(frame) || GetLastActivePopup(frame) != frame) return finish(false);
+                if (text(original) != previousCaption || !previous->fileName() || previousPath != previous->fileName()) {
+                    error = "original_drawing_state_changed";
+                    return finish(false);
+                }
+                return finish(true);
+            }
             return now >= deadline ? finish(false) : std::string();
         }
         auto d = GetLastActivePopup(frame);
@@ -218,11 +226,13 @@ std::string begin(HWND dispatcher, const std::wstring& path, const std::wstring&
     auto mdi = FindWindowExW(frame, nullptr, L"MDIClient", nullptr);
     auto previous = manager->mdiActiveDocument();
     auto original = (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0);
-    if (!command || !mdi || !original || !previous || !IsWindowEnabled(frame) || current)
+    if (!command || !mdi || !original || !previous || !previous->fileName() || text(original).empty() ||
+        !IsWindowEnabled(frame) || GetLastActivePopup(frame) != frame || current)
         throw QueryError{"print_host_not_ready"};
     if (GetFileAttributesW(pdf.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
         throw QueryError{"pdf_destination_unavailable"};
     std::unique_ptr<Job> job(new Job);
+    job->previousPath = previous->fileName(); job->previousCaption = text(original);
     job->frame = frame; job->mdi = mdi; job->previous = previous; job->original = original;
     job->path = path; job->pdf = pdf; job->paper = paper; job->landscape = landscape; job->snapshot = snapshot;
     check(manager->appContextOpenDocument(path.c_str()), "open_print_copy");
