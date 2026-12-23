@@ -65,7 +65,7 @@ async def verify(args, tmp):
             check(len(names) == args.tools and {'caxa_resize_native_circles','caxa_edit_bom_rows','caxa_import_bom_excel','caxa_replace_frame_template',
                   'caxa_apply_title_template','caxa_replace_notes','caxa_transform_profile','caxa_inspect_papers',
                   'caxa_review_pdf','caxa_publish_plot_set','caxa_compare_usage','caxa_search_projects',
-                  'caxa_audit_project','caxa_check_profile'} <= names, sorted(names))
+                  'caxa_audit_project','caxa_check_profile','caxa_batch_convert_exb_version'} <= names, sorted(names))
             async def call(name, **kw):
                 r = await session.call_tool(name,kw)
                 check(not r.isError, str(r.content)[:700])

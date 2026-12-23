@@ -295,7 +295,7 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
     write_op = 'edit_bom_copy' if bom else 'fill_copy'
     op = 'inspect_copy' if fields is None else write_op
     if design is not None:
-        if design not in ('inspect_pages_copy', 'inspect_text_copy', 'edit_text_copy', 'replace_title_copy', 'transform_copy', 'plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy') or bom:
+        if design not in ('inspect_pages_copy', 'inspect_text_copy', 'edit_text_copy', 'replace_title_copy', 'transform_copy', 'plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy', 'convert_version_copy') or bom:
             raise ValueError('Unsupported design operation.')
         if (fields is None) != (design in ('inspect_pages_copy','inspect_text_copy','plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy')):
             raise ValueError('Unexpected design payload.')
@@ -394,6 +394,14 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
                 if reply is None or reply.get('state') == 'sheet_read':
                     raise
                 reply['cleanup_pending'] = str(folder)
+
+
+def convert_exb_version(data: bytes, target_version: str) -> tuple[dict, bytes | None]:
+    """Convert one saved EXB through CRX's official saveAs version overload."""
+    target = str(target_version).strip()
+    if target not in {"2011", "2013", "2015", "2018", "2022", "2024"}:
+        raise ValueError(f"Unsupported EXB target version: {target!r}")
+    return sheet_copy(data, f"VERSION\t{target}", design="convert_version_copy")
 
 
 def open_exb(file_path: str) -> dict:

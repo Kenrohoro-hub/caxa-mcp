@@ -15,7 +15,7 @@
 
 ---
 
-> **当前源码与发布状态（2026-12-23）**：服务版本 `1.6.0.dev0`，共 `63` 个 MCP 工具，配套官方 CAXA 2027 CRX `1.4`。已完成标题栏/图框/明细表修改与清空、图号联动、原生二维结构读写、工程审图、齐套与用量统计、A3/A4 整图批量打印、按幅面分册/总册、PDF 回读、增量打印和缺页补打。真实 CAXA 验收使用“极限图形 + 自动填满”，原图始终不覆盖；新的 Windows x64 便携包见下方“Windows x64 便携包”。
+> **当前源码与发布状态（2026-12-23）**：服务版本 `1.6.0.dev0`，共 `64` 个 MCP 工具，配套官方 CAXA 2027 CRX `1.4`。已完成标题栏/图框/明细表修改与清空、图号联动、原生二维结构读写、工程审图、齐套与用量统计、A3/A4 整图批量打印、按幅面分册/总册、PDF 回读、增量打印和缺页补打。真实 CAXA 验收使用“极限图形 + 自动填满”，原图始终不覆盖；新的 Windows x64 便携包见下方“Windows x64 便携包”。新增 `caxa_batch_convert_exb_version` 可按官方 CRX 版本批量另存 EXB。
 
 ## 📸 效果展示 (Showcase)
 
@@ -33,7 +33,7 @@
 
 ## 🌟 核心特性 (Key Features)
 
-- **完整工程自动化工具集**：当前服务提供 63 个 MCP 工具，覆盖离线 DXF/EXB、原生 CRX 控制、标题栏与明细表、几何检查、工程审查、装配统计、PDF 出图和交付核验。
+- **完整工程自动化工具集**：当前服务提供 64 个 MCP 工具，覆盖离线 DXF/EXB、原生 CRX 控制、标题栏与明细表、几何检查、工程审查、装配统计、PDF 出图和交付核验。
 - **同一 MCP 入口接入官方 CRX**：CAXA 2027 加载模块后，Agent 无需模拟按键即可打开 EXB、切回已打开的文档、读取标题栏、图框、明细表和独立圆，并在副本中填写已有字段、[修改明细表单元格](#修改原生明细表单元格)。开发版还支持[Excel 联动明细和零件图](#用一张-excel-联动明细表和零件图)、[明细增删排序、换图框和独立圆改径](#原生明细行图框模板与圆径)，以及[整批预览、填写和按图号另存](#批量填写和按图号另存)。另保留 EXB 工作副本流程：离线查圆、准备副本、请求窗口保存、磁盘读回核验。
 - **严格符合国家标准 (GB/T)**：
   - 图层、线型与线宽规范完全符合 **GB/T 14665**（粗实线 0.35mm、细实线 0.18mm、红点画中心线、黄虚线、青色尺寸线）；
@@ -164,6 +164,34 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 ### 增量打印与缺页补打
 
 `caxa_publish_plot_set` 用 `previous_folder` 指向上一次完整出图目录，并把本次结果发布到一个新的 `output_folder`。它按源图摘要、图幅、方向和打印参数判断 `reuse`、`changed`、`replace_missing`，只向 CAXA 发送新增、变更或缺失的页面；总册、分册和 `plots.json` 会重新核对后发布。先看 `state="preview"`、`print_count`、`reuse_count`、`changed_pages`，再用同样参数附 `preview_id` 执行。断点中的未知回执只能查询原 `request_id`，不能自动重打。
+
+
+## 批量转换 EXB 版本
+
+使用 `caxa_batch_convert_exb_version` 将一批已保存的 EXB 通过 CAXA 2027 官方 CRX
+`CRxDbDatabase::saveAs(..., CRxDbExbVersion)` 转换到指定版本。工具只转换官方枚举已确认的
+`2011`、`2013`、`2015`、`2018`、`2022`、`2024`；`2025`、`2023`、`2021` 等未被当前 CRX
+枚举支持的版本会直接拒绝，不会偷偷映射到其他版本。
+
+调用流程固定为两步：
+
+1. 首次调用传 `folder_path`、`output_folder`、`target_version`，可选 `files` 和 `recursive`，只扫描图纸并返回 `preview_id`。
+2. 用完全相同的参数再次传入 `preview_id`。每张图都由 CRX 官方 `saveAs` 写出到临时目录，再由 CRX 重新打开读取；全部通过后才一次性改名发布到 `output_folder`。
+
+原目录始终不覆盖，输出目录必须是输入目录外的全新目录，并保留相对目录结构。源文件在预览后发生变化、目标目录已存在、CRX 回执失败或回执不明时，整批不发布部分结果；`outcome_unknown` 只返回原 `request_id` 查询提示，不自动重试。
+
+示例：
+
+```json
+{
+  "folder_path": "<PROJECT_ROOT>/原图",
+  "output_folder": "<PROJECT_ROOT>/EXB-2024",
+  "target_version": "2024",
+  "recursive": true
+}
+```
+
+只有返回 `state="batch_verified"` 且 `published=true` 才表示整批已经通过 CRX 重新读取核验。此功能不处理窗口中尚未保存的修改。
 
 ## 整套图号联动修改
 
@@ -536,7 +564,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 ## Windows x64 便携包
 
-**当前升级包**：`dist/CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-7d3ea43.zip`（服务 1.6.0.dev0、CRX 1.4、63 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
+**当前升级包**：`dist/CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-7d3ea43.zip`（服务 1.6.0.dev0、CRX 1.4、64 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
 
 完整解压到独立新目录，保留旧目录。运行新版 `run-app.cmd`，用输出替换原 `caxa` 启动项，保留本机自定义的图板路径并重连。保存手头图纸后，在 CAXA 2027 x64 模块管理器中卸载旧模块，加载新目录的 `crx/CaxaNativeControl.crx`。运行新版 `check-env.cmd`，核对服务版本、插件版本、`manifest_consistent=true` 和 `actions` 中的 `edit_bom_code`、`clear_fields`、`clear_bom`；不能只看工具总数。需要回退时恢复原启动项并重新加载旧目录的插件。
 
@@ -645,6 +673,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_renumber_drawing_set` | [整套联动改图号](#整套图号联动修改)，含图框、装配明细编号、目录和可选整图 PDF | `folder_path`、`output_folder`、`number_map` 或 `old_prefix` + `new_prefix`、`recursive`、`naming`、`include_catalog`、`include_pdf`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏、图框和明细核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`expected_title_fields`、`expected_frame_fields`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
 | `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
+| `caxa_batch_convert_exb_version` | 通过官方 CRX 批量另存 EXB 到指定支持版本 | `folder_path`, `output_folder`, `target_version`, `files`, `recursive` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`preview_id` |
 | `caxa_inspect_native_design` | 读取磁盘 EXB 的直接圆、图框线范围、数据行及可选序号关联 | `file_path`、`include_links`、`file_revision`、`offset`、`limit` |
 | `caxa_edit_bom_rows` | 单页二维表增行、排序、删除无引线行 | [通用参数](#原生明细行图框模板与圆径)、`action`、`insert_at`、`values`、`serial_order`、`delete_serial`、`plain_2d` |

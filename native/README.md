@@ -2,7 +2,7 @@
 
 通过[同一个 MCP 入口](../README.md#本地开发版连接)调用 **CAXA 电子图板 2027 x64** 已加载的 CRX 模块。0.9 能打开 EXB、切回已打开的文档，读取标题栏、图框、明细表和序号对象，以及读取和核对当前页的独立圆。不模拟按键，也不直接改写磁盘上的 EXB。图板仍需运行；不保证完全无窗口或所有文件都不会弹出对话框。**既有图纸只修改已保存单图页的独立副本**：标题栏、图框字段、明细单元格、普通二维明细行、同幅面图框模板和直接圆直径。另存重读通过后才发布新 EXB，不修改活动图或覆盖原件。
 
-> **当前源码状态（2026-12-23）**：服务 `1.6.0.dev0`，MCP 工具 `63` 个，配套官方 CRX `1.4`。当前已真实验收标题栏/图框/明细修改、改号联动、原生二维读写、工程审图、齐套统计、A3/A4 整图批量打印、按幅面分册/总册、PDF 回读、增量打印和缺页补打。打印默认使用 `EXB To PDF.drv`、输出图形“极限图形”、映射关系“自动填满”；打印及发布始终另存，不覆盖原图和旧交付目录。
+> **当前源码状态（2026-12-23）**：服务 `1.6.0.dev0`，MCP 工具 `64` 个，配套官方 CRX `1.4`。当前已真实验收标题栏/图框/明细修改、改号联动、原生二维读写、工程审图、齐套统计、A3/A4 整图批量打印、按幅面分册/总册、PDF 回读、增量打印和缺页补打。打印默认使用 `EXB To PDF.drv`、输出图形“极限图形”、映射关系“自动填满”；打印及发布始终另存，不覆盖原图和旧交付目录。
 
 
 
@@ -10,6 +10,10 @@
 
 1. 在 CAXA 的「文件 → 模块管理器 → 指定文件」加载 `build/native-2027-candidate/CaxaNativeControl.crx`（服务 1.6.0.dev0 配套 CRX 1.4），旧版 1.0 便携包使用包内 0.9。只勾「加载」，不勾「自动加载」；若正加载旧版，先卸载旧版。
 2. Agent 调用 `caxa_status`，确认 `crx.plugin_connected=true`、`plugin_version=1.4`（原生新建要求 `draw_copy`，清空字段要求 `explicit_clear`），并且能力列表含 `open_exb`、`read_sheet`、`inspect_copy`、`fill_copy`、`edit_bom_copy`。0.9 新增 `inspect_design_copy`、`edit_rows_copy`、`audit_links_copy`、`replace_frame_copy`、`resize_circles_copy`。也可单独调用 `caxa_native_status`。
+
+
+批量版本转换使用 `caxa_batch_convert_exb_version`。它只接受官方 CRX 枚举中的 `2011/2013/2015/2018/2022/2024`，先预览再执行；每个输出由 `CRxDbDatabase::saveAs` 写出并重新打开核验，全部成功后才发布到输入目录外的新目录。原图不覆盖，失败或回执不明不自动重试。
+
 3. Agent 将 EXB 的完整路径传给 `caxa_open_drawing`。成功须核对 CAXA 活动文档的路径；`already_open=true` 表示复用已经打开的文档。请求 `zoom_extents` 不会在 CRX 路线上发送按键。可明确选择 `use_window=true` 使用旧窗口路线，但 CRX 不可用或结果未知时不会自动切换。
 4. Agent 调用 `caxa_native_query`，用 `expected_path` 和 `expected_space` 核对读图结果。最多扫描 4096 个图元、返回 64 个独立圆，不遍历图块；数值按图纸坐标单位。查询不切图，路径或页名不符时不返回圆数据。
 5. 如需和文件逐圆核对，调用 `caxa_native_verify_circles`，传 `file_path` 和 `caxa_inspect_exb` 查到的 `space_id`。这一步需要[可选的 `ezexb` 依赖](../README.md#原生-exb-改孔径本地开发版)。`circles_verified` 只证明路径、图纸空间和独立圆匹配，不表示标注或其他图元均已核对。

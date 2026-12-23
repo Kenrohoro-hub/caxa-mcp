@@ -539,6 +539,21 @@ std::string advance_plot() {
     return result;
 }
 
+CRxDb::CRxDbExbVersion parse_exb_version(const std::wstring& payload, std::string& label) {
+    std::wistringstream input(payload);
+    std::wstring tag, value, extra;
+    if (!std::getline(input, tag, L'\t') || tag != L"VERSION" || !std::getline(input, value) ||
+        value.empty() || std::getline(input, extra))
+        throw QueryError{"invalid_exb_version_payload"};
+    if (value == L"2011") { label = "2011"; return CRxDb::kEXB_VER_2011; }
+    if (value == L"2013") { label = "2013"; return CRxDb::kEXB_VER_2013; }
+    if (value == L"2015") { label = "2015"; return CRxDb::kEXB_VER_2015; }
+    if (value == L"2018") { label = "2018"; return CRxDb::kEXB_VER_2018; }
+    if (value == L"2022") { label = "2022"; return CRxDb::kEXB_VER_2022; }
+    if (value == L"2024") { label = "2024"; return CRxDb::kEXB_VER_2024; }
+    throw QueryError{"unsupported_exb_version"};
+}
+
 std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstring& changes, const std::string& op) {
     const bool design = op == "replace_title_copy" || op == "inspect_text_copy" || op == "edit_text_copy" ||
                         op == "transform_copy" || op == "inspect_design_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy";
@@ -554,6 +569,8 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
         const auto path = dir + L"\\" + stem + L".exb", output = dir + L"\\saved", dest = output + L"\\result.exb";
         std::wstring paper;
         bool landscape = false;
+        CRxDb::CRxDbExbVersion conversionVersion = CRxDb::kEXB_CURRENT;
+        std::string conversionLabel;
         const auto flags = GetFileAttributesW(dir.c_str()), attrs = GetFileAttributesW(path.c_str());
         if (flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_DIRECTORY) ||
             (flags & FILE_ATTRIBUTE_REPARSE_POINT) || attrs == INVALID_FILE_ATTRIBUTES ||
@@ -583,9 +600,13 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
                 if (drawing) {
                     prior = drawing_rows(db, 0, nullptr);
                     added = draw_primitives(db, changes, blank);
+                } else if (op == "convert_version_copy") {
+                    conversionVersion = parse_exb_version(changes, conversionLabel);
                 } else fill_page(db, changes, op, dir);
                 if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
-                check(db.saveAs(dest.c_str(), false, op == "audit_links_copy" ? CRxDb::kEXB_VER_2007 : CRxDb::kEXB_CURRENT), "save_new_exb");
+                const auto saveVersion = op == "audit_links_copy" ? CRxDb::kEXB_VER_2007 :
+                    (op == "convert_version_copy" ? conversionVersion : CRxDb::kEXB_CURRENT);
+                check(db.saveAs(dest.c_str(), false, saveVersion), "save_new_exb");
             }
         }
         if (printing) {
@@ -597,6 +618,10 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
             CRxDbDatabase reopened(false, true);
             check(reopened.readDwgFile(dest.c_str()), "reopen_new_exb");
             data = extra_snapshot(reopened,op,sheet_snapshot(&reopened, dest.c_str(), design || drawing));
+            if (op == "convert_version_copy") {
+                data += ",\"conversion_target\":\"" + conversionLabel +
+                    "\",\"conversion_api\":\"CRxDbDatabase.saveAs(CRxDbExbVersion)\"";
+            }
             if (drawing) {
                 std::ostringstream out;
                 out.imbue(std::locale::classic());
