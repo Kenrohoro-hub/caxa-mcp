@@ -1,0 +1,72 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from caxa_mcp import delivery,engineering,exb_workflow as exb,sheets
+from tests.test_assembly import row
+from tests.test_drawing_set import snapshot
+
+
+class EngineeringTests(TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name).resolve()
+        self.src=self.root/'旧'
+        self.new=self.root/'新'
+        self.rules=self.root/'规则.json'
+        self.records={}
+        for folder in (self.src,self.new):
+            folder.mkdir()
+            self.put(folder,'A',[row('B','2'),row('C','1','2')])
+            self.put(folder,'B',[row('C','3' if folder==self.src else '4')])
+            self.put(folder,'C')
+            self.put(folder,'X')
+        self.rules.write_text(json.dumps({'rules':[{'name':'零件材料','kind':'part','title':{'材料':'Q235'}},
+                            {'name':'编号','kind':'main','required':['number']}]}),'utf8')
+        p=patch.object(sheets,'_snapshot',side_effect=lambda path,*args:self.records[Path(path)])
+        p.start(); self.addCleanup(p.stop)
+
+    def put(self,folder,name,rows=None):
+        p=folder/(name+'.exb'); data=json.dumps([name,rows]).encode();p.write_bytes(data)
+        self.records[p]=dict(snapshot(name,rows),revision=exb._revision(data),frame=[])
+
+    def test_usage_and_unresolved(self):
+        res=engineering.caxa_compare_usage(str(self.src),str(self.new),'A',10)
+        change=res['changes']['items'][0]
+        self.assertEqual((change['before'],change['after'],change['delta']),('70','90','20'))
+        self.put(self.new,'B',[row('not-here','3')])
+        res=engineering.caxa_compare_usage(str(self.src),str(self.new),'A',10)
+        self.assertEqual(res['excluded_branches'],1)
+        self.assertEqual(res['state'],'usage_partial')
+
+    def test_scope_copy_and_missing(self):
+        args=dict(folder_path=str(self.src),output_folder=str(self.root/'齐套'),root_number='A',include_catalog=False)
+        preview=delivery.caxa_prepare_delivery(**args)
+        self.assertEqual(preview['assembly_order'],['A.exb','B.exb','C.exb'])
+        result=delivery.caxa_prepare_delivery(**args,preview_id=preview['preview_id'])
+        self.assertTrue(result['published'])
+        self.assertFalse((self.root/'齐套'/'X.exb').exists())
+        self.put(self.src,'B',[row('A','1')]);args['output_folder']=str(self.root/'错')
+        self.assertEqual(delivery.caxa_prepare_delivery(**args)['reason'],'unresolved_assembly')
+
+    def test_rules_generate_only_suggestions_and_block(self):
+        result=engineering.caxa_audit_project(str(self.src),str(self.rules))
+        self.assertEqual(result['hits'],{'零件材料':2,'编号':1})
+        self.assertEqual(result['repairs']['C.exb']['title_fields'],{'材料':'Q235'})
+        out=self.root/'拒绝'
+        result=delivery.caxa_prepare_delivery(str(self.src),str(out),rules_path=str(self.rules),root_number='A')
+        self.assertEqual(result['reason'],'audit_errors')
+        self.assertEqual(len(result['audit']['repairs']),1)
+        self.assertFalse(out.exists())
+
+    def test_conflicting_rules_and_missing_template(self):
+        for rules in ([{'name':'a','title':{'材料':'1'}},{'name':'b','title':{'材料':'2'}}],
+                      [{'name':'a','titlee':{'图号':'xxx'}}]):
+            self.rules.write_text(json.dumps({'rules':rules}),'utf8')
+            with self.assertRaises(ValueError):
+                engineering.caxa_audit_project(str(self.src),str(self.rules))
+        self.rules.write_text(json.dumps({'rules':[{'name':'a','template_id':'missing'}]}),'utf8')
+        self.assertEqual(engineering.caxa_audit_project(str(self.src),str(self.rules))['state'],'audit_blocked')

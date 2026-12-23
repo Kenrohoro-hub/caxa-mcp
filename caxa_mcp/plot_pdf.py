@@ -55,7 +55,8 @@ def _available(target):
 def _verify(folder, rows, books, python):
     cmd = [str(python), '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('plot_verify.py'))]
     pages = [b['pages'] for b in books]
-    payload = json.dumps({'sizes': [r['paper_mm'] for r in rows], 'books': pages}).encode()
+    payload = json.dumps({'sizes': [r['paper_mm'] for r in rows], 'books': pages,
+                          'titles': [Path(r['file']).stem for r in rows]}).encode()
     try:
         process = subprocess.run(cmd, input=payload, cwd=folder, capture_output=True, timeout=30+len(rows)*6+sum(map(len, pages))*3,
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -69,6 +70,9 @@ def _verify(folder, rows, books, python):
     if result.get('verified') != len(rows) or result.get('books') != len(books):
         source = rows[result['index']]['file'] if 'index' in result else '合订本'
         raise ValueError(f"{source}：{result.get('error', 'PDF 校验失败。')}")
+
+    for row, check in zip(rows, result.get('quality', [])):
+        row['quality'] = check
 
 
 def runtime_status():
@@ -155,8 +159,9 @@ def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by
     return plan, selected
 
 
-def _stage_page(data, row, path, *, request_key='request_id'):
-    receipt, pdf = native.sheet_copy(data, design='plot_pdf_copy')
+def _stage_page(data, row, path, *, request_key='request_id', before_plot=None):
+    opts = {'before_plot':before_plot} if before_plot else {}
+    receipt, pdf = native.sheet_copy(data, design='plot_pdf_copy', **opts)
     if receipt['state'] != 'sheet_read' or not pdf:
         return dict(state='batch_failed', phase='print', file=row['file'], receipt=receipt)
     if any(row[key] != value for key, value in _paper(receipt).items()):

@@ -13,7 +13,7 @@ import ezdxf
 from ezdxf import units
 from pydantic import StrictBool
 
-from . import batch, drawing_set, exb_workflow as exb, native_drawing, native_parts, reports, templates
+from . import batch, drawing_set, engineering, exb_workflow as exb, native_drawing, native_parts, reports, templates
 
 _BOOK = '轮廓合订.pdf'
 
@@ -202,9 +202,11 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
                           profile_formats: list[Literal['dxf', 'pdf', 'pdf_book']] | None = None,
                           profile_units: Literal['mm'] | None = None, preview_id: str | None = None,
                           expected_title_fields: dict[str, str] | None = None,
-                          expected_frame_fields: dict[str, str] | None = None) -> dict:
+                          expected_frame_fields: dict[str, str] | None = None,
+                          root_number: str | None = None, rules_path: str | None = None) -> dict:
     """Preview a NEW folder of byte-identical EXBs, 图纸目录.xlsx and changes.json. Repeat with preview_id.
 
+    root_number 可仅提取一套装配及其可确认下级，缺件或循环拦截；rules_path 指定企业规则 JSON，有错误不交付。
     Single-page saved drawings only. No UI edits, printing, overwrites or partial publication. Optional
     expected_template_id, required title fields (number implies unique), block_issues from check_drawing_set.
     expected_title_fields / expected_frame_fields 必须与原字段逐格一致；空字符串要求字段存在且为空，无法核实则不交付。
@@ -215,6 +217,9 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     PDF. Not full-sheet conversion or a CAXA plot.
     """
     root, output = batch._folders(folder_path, output_folder)
+    enterprise = engineering._policy(rules_path)
+    if (source == 'series' or profile_formats) and (root_number is not None or enterprise):
+        raise ValueError('装配提取或企业审图不能使用轮廓重建模式。')
     formats = sorted(set(profile_formats or []))
     required = sorted(set(required_fields or []))
     rules = drawing_set._field_rules(expected_title_fields, expected_frame_fields)
@@ -243,6 +248,16 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
         scan = drawing_set._scan(root, recursive, source, keep_sheets=True, field_rules=rules)
         if not scan['scan_complete']:
             return scan
+    scope, audit = None, None
+    if root_number is not None:
+        scope, unresolved = engineering.assembly_order(scan, root_number)
+        if unresolved:
+            return dict(state='delivery_blocked',published=False,reason='unresolved_assembly',issues=unresolved,
+                        confirmed_files=scope)
+    if enterprise:
+        audit = engineering.audit(scan,enterprise,source,scope)
+        if audit['counts'].get('error'):
+            return dict(state='delivery_blocked',published=False,reason='audit_errors',audit=audit)
     series_revision, series = None, {}
     if formats:
         try:
@@ -258,8 +273,9 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
         code = issue['issue']
         counts[code] = counts.get(code, 0) + 1
     rows, jobs, profiles, used = [], {}, [], {}
-    for path, drawing in zip(scan['inventory'], scan['drawings']):
-        name = drawing['file']
+    selected = {d['file']:(p,d) for p,d in zip(scan['inventory'],scan['drawings'])}
+    for name in scope or selected:
+        path,drawing = selected[name]
         row = dict(drawing, changes=[], proofs=[], blocked=[], issue_counts=issues[name])
         row['source_revision'] = row.pop('revision', None)
         rows.append(row)
@@ -316,6 +332,10 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     policy = dict(source=source, recursive=recursive, naming=naming, required_fields=required,
                   expected_template_id=expected_template_id, block_issues=blockers, include_catalog=include_catalog,
                   profile_formats=formats, profile_units=profile_units, series_revision=series_revision)
+    if enterprise:
+        policy.update(audit=audit, rules=enterprise.model_dump())
+    if scope:
+        policy.update(root_number=root_number, assembly_order=scope)
     if rules:
         policy['expected_fields'] = rules
     plan = dict(operation='delivery', folder_path=str(root), output_folder=str(output), **policy,
@@ -325,6 +345,8 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     key = exb._revision(json.dumps(plan, sort_keys=True, allow_nan=False).encode())
 
     def unchanged():
+        if enterprise and enterprise!=engineering._policy(rules_path):
+            raise ValueError('审图规则已改变。')
         if output.parent.resolve(strict=True) != output.parent:
             raise ValueError('Output directory changed.')
         drawing_set._unchanged(root, recursive, scan, verify_content=True)

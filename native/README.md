@@ -141,6 +141,8 @@
 - 目标：依次接通改号追踪和打印保护、增量打印、规则审查、视觉复核、齐套及用料差量、原生结构编辑、几何检查和多页检索。旧便携包保持不动。样图只用副本，不在业务图上做回归。
 - 对比新增 `renumber_manifest`，核对原图摘要和一对一关系，分离图号与明细编号，改号后再次改动不作无差异处理。18 项改号和对比测试通过。候选 CRX 已编译，打印后还核对原活动文档路径、窗口修改标记和弹窗；异常不替用户保存或关闭。待图板联测。
 
+- 新增工程审图、齐套范围、用量两版差量、增量分册和离线叠图。出图按输入内容和参数预览，断点仅保留本次任务已核验的页；未知请求只查原回执。审图只提供建议，不写业务图。47 项关联测试通过（含模拟打印、实际 PDF 读回与原有 MCP 交付流程），新接口实机验证及独立复核另记。
+
 ## 构建
 
 使用 2027 的 `CRX/Inc`、`CRX/Lib` 和官方 `ObjectCRX_Samples/Chapter01_HelloWorld/Hello1`。该版本示例依赖 **MSVC v142 x64、对应的 MFC、Windows 10 SDK 与 MSBuild**。VS2019 或装齐这些组件的 [Visual Studio Build Tools 2022](https://learn.microsoft.com/visualstudio/install/workload-component-id-vs-build-tools?view=vs-2022) 就能构建，不需要 VC++ 2010。绘图机不必安装编译器。

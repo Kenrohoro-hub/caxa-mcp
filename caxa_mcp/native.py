@@ -210,7 +210,8 @@ def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
 
 
 def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, require_clear: bool = False,
-               design: str | None = None, template: bytes | None = None) -> tuple[dict, bytes | None]:
+               design: str | None = None, template: bytes | None = None,
+               before_plot=None) -> tuple[dict, bytes | None]:
     """Stage only bytes. Plotting opens the temporary copy; other operations stay detached."""
     status = caxa_native_status()
     if status['state'] != 'ready':
@@ -250,6 +251,10 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
         if template is not None:
             with frame.open('xb') as stream:
                 stream.write(template)
+        if before_plot is not None:
+            if not printing:
+                raise ValueError('Only print requests accept a checkpoint.')
+            before_plot(key)
         in_flight = True
         reply = _submit({**status, 'state': 'host_found'}, key, op, fields=fields)
         in_flight = reply['state'] not in ('sheet_read', 'failed', 'not_started', 'bad_request')

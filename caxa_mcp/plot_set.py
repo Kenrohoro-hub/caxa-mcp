@@ -1,0 +1,294 @@
+"""Checkpointed, immutable plot sets; all reuse is verified on disk and re-rendered."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+from typing import Literal
+
+from pydantic import StrictBool
+
+from . import batch, exb_workflow as exb, native, plot_pdf as plot
+from .caxa_controller import _desktop_operation
+
+
+def _data(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+
+
+def _read(path, limit=128*1024*1024):
+    if (not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file()
+            or path.stat().st_nlink != 1 or path.stat().st_size > limit):
+        raise ValueError(f'不是可核对的独立文件或超过大小限制：{path.name}')
+    with path.open('rb') as f:
+        data = f.read(limit+1)
+    if len(data) > limit:
+        raise ValueError('文件过大。')
+    return data
+
+
+def _write(path, data):
+    plot._folder(path.parent).mkdir(parents=True,exist_ok=True)
+    exb._publish(data, path, lambda: plot._available(path))
+    if _read(path, max(len(data),1)) != data:
+        raise ValueError('文件写入后发生变化。')
+
+
+def _previous(base):
+    if base is None:
+        return {},None
+    root = plot._folder(Path(base))
+    raw = _read(root/'plots.json', 4*1024*1024)
+    report = json.loads(raw)
+    if not isinstance(report,dict) or report.get('format') != 'caxa-plots-1' or not isinstance(report.get('drawings'),list):
+        raise ValueError('需要上次完整出图目录，包含 plots.json。')
+    rows = {}
+    for row in report['drawings']:
+        if not isinstance(row,dict) or not isinstance(row.get('file'),str) or row['file'] in rows:
+            raise ValueError('上次出图清单无效或文件重复。')
+        rows[row['file']] = row
+    return rows,exb._revision(raw)
+
+
+def _resume(job, plan_id, rows):
+    if not job.exists():
+        return None
+    plot._folder(job)
+    if _read(job/'job.json',4096) != _data({'plan':plan_id}):
+        raise ValueError('任务目录和当前预览不同。')
+    for n,row in enumerate(rows):
+        record = job/f'{n}.json'
+        if record.exists():
+            result = json.loads(_read(record,4096))
+            if result['source_revision'] != row['source_revision'] or result['file'] != row['file']:
+                raise ValueError('断点记录不是当前图纸。')
+            if result['pdf_revision'] != exb._revision(_read(job/f'{n}.pdf')):
+                raise ValueError('断点 PDF 已发生变化。')
+            row.update(action='resume',pdf_revision=result['pdf_revision'],request_id=result.get('request_id'))
+        elif (job/f'{n}.pending').exists():
+            request = native._key(_read(job/f'{n}.pending',64).decode('ascii'))
+            return dict(state='receipt_required',file=row['file'],request_id=request,
+                        receipt=native.caxa_native_status(request),next_action='query_original_receipt_only',published=False)
+
+
+def _relative(row,group):
+    # Never follow a path supplied by an old manifest.
+    return (Path(row['paper']) if group else Path()) / Path(row['file']).with_suffix('.pdf').name
+
+
+def _reuse(base, row, group):
+    data = _read(Path(base)/_relative(row,group))
+    if exb._revision(data) != row['pdf_revision']:
+        raise ValueError('上次 PDF 内容已变化，不能复用。')
+    return data
+
+
+def _natural(s):
+    return [int(x) if i%2 else x.casefold() for i,x in enumerate(re.split('([0-9]+)',s))]
+
+
+def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder: str | None = None,
+                          files: list[str] | None = None, recursive: StrictBool = False,
+                          group_by_paper: StrictBool = True, book_by_paper: StrictBool = True,
+                          book_name: str | None = '全套图纸.pdf', changes_book: StrictBool = True,
+                          order: Literal['natural','input','number','assembly'] = 'natural',
+                          root_number: str | None = None, preview_id: str | None = None) -> dict:
+    """增量打印并发布到全新目录。previous_folder 指向本工具前次完整结果；缺页补印，旧图册不覆盖。
+
+    默认文件名自然排序、按幅面分组分册、总册和变更册。input 沿用 files 顺序；number 按原生图号；
+    assembly 需给 root_number，仅取根装配可确认的引用，缺件须先处理。预览后原参数加 preview_id。
+    中断后先原参数重新预览，复用已核验断点，回执未知只查询。需空闲的中文图板与配套 CRX。
+    """
+    root, output = batch._folders(folder_path,output_folder)
+    plot._folder(output)
+    with _desktop_operation():
+        if order in ('number','assembly'):
+            from . import drawing_set, engineering
+            scan = drawing_set._scan(root,recursive,'native_file')
+            if not scan['scan_complete']:
+                return scan
+            if order == 'assembly':
+                if files is not None or not root_number:
+                    raise ValueError('装配顺序请指定根图号，不可同时指定 files。')
+                names, issues = engineering.assembly_order(scan,root_number)
+                if issues:
+                    return dict(state='assembly_unresolved',issues=issues,published=False)
+                files = [Path(name).as_posix() for name in names]
+            else:
+                numbers = {Path(d['file']).as_posix(): d['number'] for d in scan['drawings'] if d.get('number')
+                           and not {'ambiguous_title','duplicate_number'}.intersection(d['flags'])}
+                names = plot._selection(root,recursive,files)
+                if not names.keys() <= numbers.keys():
+                    raise ValueError('图号不唯一或不可读，不能按图号排序。')
+                files = sorted(names,key=lambda name:_natural(numbers[name]))
+            drawing_set._unchanged(root,recursive,scan,verify_content=True)
+        elif order == 'natural':
+            files = sorted(plot._selection(root,recursive,files),key=_natural)
+        elif order != 'input':
+            raise ValueError('不支持的顺序。')
+        plan, selected = plot._plan(root,output,recursive,files,group_by_paper,book_name,None,book_by_paper)
+        if selected is None:
+            return plan
+        rows, books = plan['drawings'],plan['books']
+        runtime = plot.runtime_status()
+        if not runtime['available']:
+            return dict(state='batch_blocked',reason=runtime['reason'],published=False)
+        old, prior = _previous(previous_folder)
+        settings = {k:plan[k] for k in ('driver','output_graphics','mapping','group_by_paper')}
+        settings['profile'] = '2027-cn-extents-fit-v1'
+        dirty = []
+        for i,row in enumerate(rows):
+            row['identity'] = exb._revision(_data([settings,row['source_revision'],row['paper_mm'],row['orientation']]))
+            prev = old.get(row['file'])
+            if prev and prev.get('identity') == row['identity'] and prev.get('source_revision') == row['source_revision']:
+                row['pdf_revision'] = prev['pdf_revision']
+                try:
+                    _reuse(previous_folder,row,group_by_paper)
+                    row['action'] = 'reuse'
+                except FileNotFoundError:
+                    row.pop('pdf_revision')
+                    row['action'] = 'replace_missing'
+            else:
+                row['action'] = 'changed' if prev else 'added'
+                dirty.append(i+1)
+        plan.update(removed=sorted(old.keys()-selected.keys()),previous_revision=prior,order=order,root_number=root_number,
+                    changes_book=changes_book,previous_folder=previous_folder,changed_pages=dirty)
+        if changes_book and dirty and prior:
+            target = output/'本次变更图纸.pdf'
+            if any(Path(r['output_path'])==target for r in rows+books):
+                raise ValueError('变更册文件名冲突。')
+            books.append(dict(paper=None,output_path=str(target),pages=dirty))
+        plan_id = exb._revision(_data(plan))
+        job = output.with_name('.caxa-plot-'+plan_id[:24])
+        pending = _resume(job,plan_id,rows)
+        if pending:
+            return dict(pending,checkpoint_folder=str(job))
+        key = exb._revision(_data(plan))
+        count = sum(row['action'] not in ('reuse','resume') for row in rows)
+        plan.update(checkpoint_folder=str(job),print_count=count,reuse_count=len(rows)-count)
+        def unchanged():
+            if _previous(previous_folder)[1] != prior or plot._selection(root,recursive,files) != selected:
+                raise ValueError('图纸或上次清单发生变化。')
+            for row in rows:
+                batch._read_unchanged(selected[row['file']],row['source_revision'])
+            if order in ('number','assembly'):
+                drawing_set._unchanged(root,recursive,scan,verify_content=True)
+        unchanged()
+        if preview_id is None:
+            return dict(plan,state='preview',preview_id=key)
+        if preview_id != key:
+            raise ValueError('预览已过期，请重新检查任务和断点。')
+        if not job.exists():
+            job.mkdir()
+            _write(job/'job.json',_data({'plan':plan_id}))
+        with TemporaryDirectory(prefix='caxa-plots-') as tmp:
+            temp = Path(tmp).resolve(strict=True)
+            for i,row in enumerate(rows):
+                target = temp/f'{i}.pdf'
+                if row['action']=='resume':
+                    data = _read(job/target.name)
+                elif row['action']=='reuse':
+                    data = _reuse(previous_folder,row,group_by_paper)
+                else:
+                    src = batch._read_unchanged(selected[row['file']],row['source_revision'])
+                    marker = job/f'{i}.pending'
+                    failure = plot._stage_page(src,row,target,before_plot=lambda k:_write(marker,k.encode('ascii')))
+                    if failure:
+                        if failure['receipt']['state'] in ('not_started','failed','bad_request') and marker.is_file():
+                            marker.rename(job/f'{i}.{native._key(marker.read_text("ascii"))}.failed')
+                        return {**plan,**failure,'completed_pages':i}
+                    data = _read(target)
+                if exb._revision(data) != row['pdf_revision']:
+                    raise ValueError('断点或源 PDF 内容变化。')
+                if not target.exists():
+                    _write(target,data)
+                if row['action'] not in ('reuse','resume'):
+                    # Verify one immutable checkpoint before proceeding to the next driver request.
+                    with TemporaryDirectory(prefix='caxa-page-') as one:
+                        folder = Path(one).resolve(strict=True)
+                        _write(folder/'0.pdf',data)
+                        plot._verify(folder,[row],[],runtime['executable'])
+                    _write(job/target.name,data)
+                    _write(job/f'{i}.json',_data({k:row[k] for k in ('file','source_revision','request_id','pdf_revision')}))
+            plot._verify(temp,rows,books,runtime['executable'])
+            for i,book in enumerate(books):
+                book['pdf_revision'] = exb._revision((temp/f'book-{i}.pdf').read_bytes())
+            unchanged()
+            # Publish by one non-replacing Windows rename. The journal never becomes a deliverable.
+            with TemporaryDirectory(dir=output.parent,prefix='.caxa-release-') as stage:
+                folder = Path(stage)/'release'
+                for items, prefix in ((rows,''),(books,'book-')):
+                    for i,item in enumerate(items):
+                        data = (temp/f'{prefix}{i}.pdf').read_bytes()
+                        if exb._revision(data)!=item['pdf_revision']:
+                            raise ValueError('临时 PDF 已变化。')
+                        _write(folder/Path(item['output_path']).relative_to(output),data)
+                _write(folder/'plots.json',_data(dict(format='caxa-plots-1',settings=settings,drawings=rows,books=books,
+                                                      removed=plan['removed'],changed_pages=dirty)))
+                unchanged()
+                plot._available(output)
+                folder.rename(output)
+        # Remove only this plan's regular checkpoint files, never unrecognized contents.
+        try:
+            plot._folder(job)
+            for entry in job.iterdir():
+                if re.fullmatch(r'job\.json|\d+\.(?:json|pdf|pending|[0-9a-f]{32}\.failed)',entry.name) and not entry.is_symlink():
+                    entry.unlink()
+            job.rmdir()
+            plan.pop('checkpoint_folder')
+        except OSError:
+            plan['cleanup_pending']=str(job)
+        return dict(plan,state='batch_verified',published=True,manifest=str(output/'plots.json'))
+
+
+def caxa_review_pdf(file_path: str, compare_path: str | None = None, pages: list[int] | None = None,
+                    ignore_regions: list[list[float]] | None = None, output_folder: str | None = None) -> dict:
+    """离线审查 PDF 或叠图：旧红新绿，一次选 1–32 页（默认第 1 页）。比例/定位不可靠仅并排。
+
+    ignore_regions 仅用于对比，归一化左上原点 [左,上,右,下]。可输出至全新目录 PNG；不判断工程语义。
+    检查空白、缩小、裁边、孤点、图框疑点。未识别图框不代表缺失。不改 PDF。
+    """
+    pages = [1] if pages is None else pages
+    if not 1<=len(pages)<=32 or len(set(pages))!=len(pages) or not all(type(i) is int and i>0 for i in pages):
+        raise ValueError('选择 1–32 个不同的正整数页码。')
+    regions = ignore_regions or []
+    if (regions and not compare_path or len(regions)>16 or any(len(r)!=4 or not (0<=r[0]<r[2]<=1 and 0<=r[1]<r[3]<=1) for r in regions)):
+        raise ValueError('仅叠图接受最多 16 个有效矩形。')
+    output = plot._folder(Path(output_folder)) if output_folder else None
+    if output:
+        plot._available(output)
+        if not output.parent.is_dir():
+            raise ValueError('输出父目录不存在。')
+    runtime=plot.runtime_status()
+    if not runtime['available']:
+        raise ValueError(runtime['reason'])
+    paths = [Path(file_path)] + ([Path(compare_path)] if compare_path else [])
+    if any(p.suffix.lower()!='.pdf' for p in paths):
+        raise ValueError('请指定 PDF 文件。')
+    payload = dict(pages=pages,compare=bool(compare_path),ignore_regions=regions,export=bool(output))
+    with TemporaryDirectory(dir=output.parent if output else None) as tmp:
+        root=Path(tmp).resolve(strict=True)
+        raw = [_read(p) for p in paths]
+        for name,data in zip(('before','after'),raw):
+            _write(root/(name+'.pdf'),data)
+        proc=subprocess.run([runtime['executable'],'-B','-I','-X','utf8',str(Path(__file__).with_name('plot_verify.py'))],
+                            cwd=root,input=_data(payload),capture_output=True,timeout=30+10*len(pages),
+                            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        if proc.returncode:
+            raise ValueError('PDF 渲染失败。')
+        result=json.loads(proc.stdout)
+        if 'error' in result or len(result.get('pages',[]))!=len(pages):
+            raise ValueError(result.get('error','页码或页面数量不符。'))
+        if any(_read(p)!=data for p,data in zip(paths,raw)):
+            raise ValueError('输入 PDF 已改变。')
+        if output:
+            folder=root/'review'
+            folder.mkdir()
+            for i in pages:
+                name=f'page-{i}.png'
+                (root/name).rename(folder/name)
+            plot._available(output)
+            folder.rename(output)
+        return dict(result,state='pdf_reviewed',published=bool(output),output_folder=output_folder,
+                    revisions=[exb._revision(d) for d in raw],ignored_regions=regions,visual_only=True)

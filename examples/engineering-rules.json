@@ -1,0 +1,9 @@
+{
+  "rules": [
+    {"name":"基础信息", "required":["number","name"], "kind":"all"},
+    {"name":"零件材料", "kind":"part", "required":["material"]},
+    {"name":"按图号命名", "filename":"number", "severity":"warning"}
+  ],
+  "external_codes": [],
+  "warnings":["filename_differs","name_differs","material_differs"]
+}
