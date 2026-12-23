@@ -21,7 +21,31 @@ def _text(edit):
     return buf.value
 
 
-def _filename(dialog, pid):
+def _safe_class(hwnd):
+    try:
+        return gui.GetClassName(hwnd) if hwnd else ''
+    except (OSError, pywintypes.error):
+        return ''
+
+
+def _is_owned_by(dialog, owner, pid, max_depth=5):
+    """Return True when dialog is owned by owner through same-process owners."""
+    cur = dialog
+    for _ in range(max_depth):
+        if not cur or not gui.IsWindow(cur):
+            return False
+        if process.GetWindowThreadProcessId(cur)[1] != pid:
+            return False
+        parent = gui.GetWindow(cur, con.GW_OWNER)
+        if not parent:
+            return False
+        if parent == owner:
+            return process.GetWindowThreadProcessId(parent)[1] == pid
+        cur = parent
+    return False
+
+
+def _filename(dialog, pid, expected_name=None):
     cls, title = gui.GetClassName(dialog), gui.GetWindowText(dialog)
     other = process.GetWindowThreadProcessId(dialog)[1]
     if cls == 'PulseFolderPickerWindow' and title in ('保存', 'Save'):
@@ -43,16 +67,37 @@ def _filename(dialog, pid):
         if gui.GetClassName(child) != 'Edit' or not gui.IsWindowVisible(child) or not gui.IsWindowEnabled(child):
             return True
         parent = gui.GetParent(child)
-        # The native filename selector may wrap its Edit in ComboBox + ComboBoxEx32.
-        if (gui.GetDlgCtrlID(child) in ids or gui.GetDlgCtrlID(parent) in ids or
-                (cls == '#32770' and gui.GetClassName(parent) == 'ComboBox'
-                 and gui.GetClassName(gui.GetParent(parent)) == 'ComboBoxEx32'
-                 and gui.GetDlgCtrlID(gui.GetParent(parent)) in ids)):
+        grandparent = gui.GetParent(parent) if parent else 0
+        child_id = gui.GetDlgCtrlID(child)
+        parent_id = gui.GetDlgCtrlID(parent) if parent else 0
+        parent_cls = _safe_class(parent)
+        grandparent_cls = _safe_class(grandparent)
+        grandparent_id = gui.GetDlgCtrlID(grandparent) if grandparent else 0
+        # Traditional dialogs use fixed IDs; modern IFileSaveDialog uses
+        # FloatNotifySink -> ComboBox -> Edit(1001) instead.
+        if (child_id in ids or parent_id in ids or
+                (cls == '#32770' and parent_cls == 'ComboBox' and
+                 grandparent_cls == 'ComboBoxEx32' and grandparent_id in ids) or
+                (cls == '#32770' and parent_cls == 'ComboBox' and
+                 (grandparent_cls == 'FloatNotifySink' or child_id == 1001))):
             matches.append(child)
         return True
 
     gui.EnumChildWindows(dialog, collect, None)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1 and expected_name is not None:
+        target = expected_name.casefold()
+        exact = []
+        for child in matches:
+            try:
+                if _text(child).casefold() == target:
+                    exact.append(child)
+            except (OSError, ValueError, pywintypes.error):
+                continue
+        if len(exact) == 1:
+            return exact[0]
+    return None
 
 
 def _active_mdi_child(owner):
@@ -74,15 +119,16 @@ def accept(pid: int, owner: int, staged: Path, result: Path) -> bool:
         mdi, child = _active_mdi_child(owner)
         return (dialog and dialog != owner and gui.IsWindow(dialog) and gui.IsWindowVisible(dialog)
                 and gui.IsWindowEnabled(dialog) and not gui.IsWindowEnabled(owner)
-                and gui.GetWindow(dialog, con.GW_OWNER) == owner
+                and _is_owned_by(dialog, owner, pid)
                 and process.GetWindowThreadProcessId(owner)[1] == pid
                 and mdi and child and gui.IsWindow(child) and gui.GetParent(child) == mdi
                 and ctypes.windll.user32.GetLastActivePopup(ctypes.c_void_p(owner)) == dialog)
 
     if not matches():
         return False
-    edit = _filename(dialog, pid)
-    if not edit or _text(edit).casefold() != staged.with_suffix('.pdf').name.casefold():
+    expected_name = staged.with_suffix('.pdf').name
+    edit = _filename(dialog, pid, expected_name)
+    if not edit or _text(edit).casefold() != expected_name.casefold():
         return False
     if (result != staged.parent / 'saved' / 'result.pdf' or result.parent.resolve(strict=True) != result.parent
             or os.path.lexists(result) or not matches()):
@@ -91,5 +137,14 @@ def accept(pid: int, owner: int, staged: Path, result: Path) -> bool:
     if (_text(edit) != str(result) or not matches() or not gui.IsChild(dialog, edit)
             or result.parent.resolve(strict=True) != result.parent or os.path.lexists(result)):
         raise ValueError('PDF save target changed. No confirmation sent.')
+    parent = gui.GetParent(edit)
+    if _safe_class(parent) == 'ComboBox':
+        try:
+            ctrl_id = gui.GetDlgCtrlID(edit) & 0xFFFF
+            wparam = (0x0300 << 16) | ctrl_id  # EN_CHANGE
+            gui.SendMessageTimeout(parent, con.WM_COMMAND, wparam, edit,
+                                   con.SMTO_ABORTIFHUNG, 1500)
+        except (OSError, pywintypes.error):
+            pass
     gui.PostMessage(dialog, con.WM_COMMAND, con.IDOK, 0)
     return True

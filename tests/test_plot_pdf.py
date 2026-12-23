@@ -281,6 +281,61 @@ class DriverTests(TestCase):
             self.assertEqual(plot_picker._filename(1, 22), 4)
             self.assertIsNone(plot_picker._filename(1, 23))
 
+    def test_native_filename_edit_inside_modern_file_save_dialog(self):
+        gui = plot_picker.gui
+        classes = {1: '#32770', 2: 'ComboBox', 3: 'FloatNotifySink', 4: 'Edit'}
+        parents = {4: 2, 2: 3, 3: 0}
+        ids = {4: 1001, 2: 0, 3: 0}
+        with (patch.object(gui, 'GetClassName', side_effect=classes.__getitem__),
+              patch.object(gui, 'GetWindowText', return_value='另存为'),
+              patch.object(gui, 'IsWindowVisible', return_value=True),
+              patch.object(gui, 'IsWindowEnabled', return_value=True),
+              patch.object(gui, 'GetParent', side_effect=parents.__getitem__),
+              patch.object(gui, 'GetDlgCtrlID', side_effect=ids.__getitem__),
+              patch.object(gui, 'EnumChildWindows', side_effect=lambda h, fn, arg: fn(4, arg)),
+              patch.object(plot_picker.process, 'GetWindowThreadProcessId', return_value=(1, 22))):
+            self.assertEqual(plot_picker._filename(1, 22, 'plot-abc.pdf'), 4)
+
+    def test_transitive_owner_chain_stays_in_same_process(self):
+        with (patch.object(plot_picker.gui, 'IsWindow', return_value=True),
+              patch.object(plot_picker.gui, 'GetWindow', side_effect=lambda h, _flag: {12: 13, 13: 42}[h]),
+              patch.object(plot_picker.process, 'GetWindowThreadProcessId', return_value=(1, 22))):
+            self.assertTrue(plot_picker._is_owned_by(12, 42, 22))
+        with (patch.object(plot_picker.gui, 'IsWindow', return_value=True),
+              patch.object(plot_picker.gui, 'GetWindow', return_value=42),
+              patch.object(plot_picker.process, 'GetWindowThreadProcessId', side_effect=[(1, 22), (1, 23)])):
+            self.assertFalse(plot_picker._is_owned_by(12, 42, 22))
+
+    def test_modern_combobox_receives_en_change_before_confirmation(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            staged = folder / 'plot-abc.exb'
+            staged.write_bytes(b'EXB')
+            result = folder / 'saved' / 'result.pdf'
+            result.parent.mkdir()
+            expected = staged.with_suffix('.pdf').name
+            with (patch.object(plot_picker.ctypes.windll.user32, 'GetLastActivePopup', return_value=12),
+                  patch.object(plot_picker.gui, 'IsWindow', return_value=True),
+                  patch.object(plot_picker.gui, 'IsWindowVisible', return_value=True),
+                  patch.object(plot_picker.gui, 'IsWindowEnabled', side_effect=lambda h: h == 12),
+                  patch.object(plot_picker, '_is_owned_by', return_value=True),
+                  patch.object(plot_picker.process, 'GetWindowThreadProcessId', return_value=(1, 22)),
+                  patch.object(plot_picker, '_active_mdi_child', return_value=(43, 44)),
+                  patch.object(plot_picker.gui, 'GetParent', side_effect=lambda h: 43 if h == 44 else (45 if h == 46 else 0)),
+                  patch.object(plot_picker.gui, 'GetClassName', return_value='ComboBox'),
+                  patch.object(plot_picker.gui, 'GetDlgCtrlID', return_value=1001),
+                  patch.object(plot_picker.gui, 'IsChild', return_value=True),
+                  patch.object(plot_picker, '_filename', return_value=46) as filename,
+                  patch.object(plot_picker, '_text', side_effect=[expected, str(result)]),
+                  patch.object(plot_picker.gui, 'SendMessageTimeout', return_value=1) as send,
+                  patch.object(plot_picker.gui, 'PostMessage') as post):
+                self.assertTrue(plot_picker.accept(22, 42, staged, result))
+                filename.assert_called_once_with(12, 22, expected)
+                self.assertTrue(any(call.args[1] == plot_picker.con.WM_COMMAND and
+                                    call.args[2] == ((0x0300 << 16) | 1001) and
+                                    call.args[3] == 46 for call in send.call_args_list))
+                post.assert_called_once_with(12, plot_picker.con.WM_COMMAND, plot_picker.con.IDOK, 0)
+
     def test_timeout_does_not_confirm_or_resubmit(self):
         with (patch.object(native, '_exchange', return_value={'state': 'running'}) as exchange,
               patch.object(native.time, 'monotonic', side_effect=[0, 56])):
