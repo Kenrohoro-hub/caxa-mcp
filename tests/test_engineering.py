@@ -70,3 +70,17 @@ class EngineeringTests(TestCase):
                 engineering.caxa_audit_project(str(self.src),str(self.rules))
         self.rules.write_text(json.dumps({'rules':[{'name':'a','template_id':'missing'}]}),'utf8')
         self.assertEqual(engineering.caxa_audit_project(str(self.src),str(self.rules))['state'],'audit_blocked')
+
+    def test_native_part_with_empty_header_and_exact_exception(self):
+        self.put(self.src,'C',[])
+        self.put(self.src,'B',[row('C','2'),row('','1','2','装配时现制')])
+        args=dict(folder_path=str(self.src),output_folder=str(self.root/'套图'),root_number='A',include_catalog=False)
+        self.assertEqual([i['issue'] for i in delivery.caxa_prepare_delivery(**args)['issues']],['no_code'])
+        rule=dict(rules=[dict(name='图号',required=['number'])],non_drawing_rows=[dict(owner='B',serial='2',name='支架',remark='装配时现制')])
+        self.rules.write_text(json.dumps(rule),'utf8')
+        result=delivery.caxa_prepare_delivery(**args,rules_path=str(self.rules))
+        self.assertEqual(result['assembly_order'],['A.exb','B.exb','C.exb'])
+        self.assertEqual(result['audit']['counts'],{'info':1})
+        rule['non_drawing_rows'][0]['serial']='1'
+        self.rules.write_text(json.dumps(rule),'utf8')
+        self.assertEqual(delivery.caxa_prepare_delivery(**args,rules_path=str(self.rules))['state'],'delivery_blocked')

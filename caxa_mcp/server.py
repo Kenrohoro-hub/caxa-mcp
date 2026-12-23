@@ -18,7 +18,7 @@ from mcp.server.fastmcp import FastMCP, Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from caxa_mcp import __version__, health, assembly, batch, bom_excel, delivery, design, drawing_set, engineering, dxf_workflow, exb_workflow, native, native_drawing, native_parts, part_series, plot_pdf, plot_set, project_diff, reports, requirements, renumber, review, locator, sheets, templates, title_excel
+from caxa_mcp import __version__, health, assembly, batch, bom_excel, delivery, design, drawing_set, engineering, geometry, dxf_workflow, exb_workflow, native, native_drawing, native_parts, part_series, papers, plot_pdf, plot_set, project_diff, reports, requirements, renumber, review, locator, sheets, templates, title_excel
 from caxa_mcp.cad_engine import CADEngine
 from caxa_mcp.caxa_controller import CAXAController
 
@@ -29,6 +29,10 @@ mcp._mcp_server.version = __version__
 mcp.add_tool(native.caxa_native_status)
 mcp.add_tool(native.caxa_native_query)
 mcp.add_tool(review.caxa_list_exb_pages)
+mcp.add_tool(papers.caxa_inspect_papers)
+mcp.add_tool(papers.caxa_search_projects)
+mcp.add_tool(papers.caxa_apply_title_template)
+mcp.add_tool(papers.caxa_replace_notes)
 mcp.add_tool(review.caxa_review_exb)
 mcp.add_tool(requirements.caxa_read_technical_requirements)
 mcp.add_tool(review.caxa_compare_exb)
@@ -56,6 +60,8 @@ mcp.add_tool(engineering.caxa_audit_project)
 mcp.add_tool(engineering.caxa_compare_usage)
 mcp.add_tool(native_drawing.caxa_create_native_exb)
 mcp.add_tool(native_drawing.caxa_inspect_native_profile)
+mcp.add_tool(geometry.caxa_check_profile)
+mcp.add_tool(geometry.caxa_transform_profile)
 mcp.add_tool(native_parts.caxa_generate_native_part)
 mcp.add_tool(part_series.caxa_export_part_parameters)
 mcp.add_tool(part_series.caxa_generate_part_series)

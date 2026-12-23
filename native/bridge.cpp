@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <deque>
 #pragma comment(lib, "advapi32.lib")
 #if !defined(_M_X64) || _MSC_VER < 1920 || _MSC_VER >= 1930 || !defined(_AFXDLL)
 #error This CAXA 2027 probe requires MSVC v142 x64 and shared MFC.
@@ -30,6 +31,8 @@ Concurrency::critical_section guard;
 std::string activeId, receipt;
 std::wstring activePayload;
 std::string activeOp;
+// A page inventory or a second preview must not discard a completed driver's receipt.
+std::deque<std::pair<std::string,std::string>> pastPlots;
 struct Phase { enum Value { none, queued, running, final }; };
 Phase::Value phase = Phase::none;
 UINT_PTR generation = 0;
@@ -71,14 +74,14 @@ std::string dispatch(const std::string& msg) {
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos)))
         return wrap(zero, field("bad_request"));
     const bool needsPath = op == "open" || op == "sheet";
-    const bool writeCopy = op == "draw_copy" || op == "fill_copy" || op == "edit_bom_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy" || op == "audit_links_copy";
-    const bool copy = op == "plot_pdf_copy" || op == "inspect_paper_copy" || op == "inspect_profile_copy" || op == "inspect_copy" || op == "inspect_design_copy" || writeCopy;
+    const bool writeCopy = op == "edit_text_copy" || op == "replace_title_copy" || op == "transform_copy" || op == "draw_copy" || op == "fill_copy" || op == "edit_bom_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy" || op == "audit_links_copy";
+    const bool copy = op == "inspect_pages_copy" || op == "inspect_text_copy" || op == "plot_pdf_copy" || op == "inspect_paper_copy" || op == "inspect_profile_copy" || op == "inspect_copy" || op == "inspect_design_copy" || writeCopy;
     if ((needsPath || writeCopy) != (newline != std::string::npos)) return wrap(key, field("bad_request"));
     auto path = newline != std::string::npos ? decode_utf8(msg.substr(newline + 1)) : std::wstring();
     if (writeCopy && (path.empty() || path.find(L'\r') != std::wstring::npos)) return wrap(key, field("bad_request"));
     if (needsPath && !valid_path(path)) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\"],\"plugin_version\":\"1.3\"");
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\",\"plot_original_guard\",\"inspect_pages_copy\",\"inspect_text_copy\",\"edit_text_copy\",\"replace_title_copy\",\"transform_copy\"],\"plugin_version\":\"1.4\"");
     if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath && !copy)) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
@@ -88,8 +91,13 @@ std::string dispatch(const std::string& msg) {
         }
         return wrap(key,phase == Phase::final ? receipt : field(phase == Phase::queued ? "queued" : "running"));
     }
+    for (const auto& item : pastPlots) if (item.first == key) return wrap(key, item.second);
     if (op != "query" && !needsPath && !copy) return wrap(key, field("unknown_request"));
     if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_operation_busy\"");
+    if (phase == Phase::final && activeOp == "plot_pdf_copy") {
+        pastPlots.emplace_back(activeId,receipt);
+        if (pastPlots.size()>128) pastPlots.pop_front();
+    }
     activeId = key; activeOp = op; activePayload = std::move(path); receipt.clear(); phase = Phase::queued;
     if (!PostMessageW(window,kRun,++generation,0)) {phase = Phase::final; receipt = field("not_started"); return wrap(key,receipt);}
     return wrap(key,field("queued"));

@@ -26,9 +26,19 @@ class Rule(BaseModel):
     notes: list[str]=Field(default_factory=list,max_length=12)
 
 
+class NonDrawingRow(BaseModel):
+    """Explicit owner and row facts for a shop-made item with no drawing number."""
+    model_config = ConfigDict(extra='forbid', strict=True)
+    owner: str = Field(min_length=1)
+    serial: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    remark: str = Field(min_length=1)
+
+
 class Rulebook(BaseModel):
     model_config = ConfigDict(extra='forbid',strict=True)
     rules: list[Rule]=Field(min_length=1,max_length=48)
+    non_drawing_rows: list[NonDrawingRow]=Field(default_factory=list,max_length=512)
     external_codes: list[str]=Field(default_factory=list,max_length=512)
     warnings: list[str]=Field(default_factory=lambda:['filename_differs','name_differs','material_differs'])
 
@@ -54,12 +64,28 @@ def _policy(path):
     return policy
 
 
-def assembly_order(scan, root_number):
+def _exceptions(scan, policy):
+    if not policy:
+        return set()
+    owners = {d['file']: d.get('number') for d in scan['drawings']
+              if not {'duplicate_number','ambiguous_title'}.intersection(d['flags'])}
+    allowed={(r.owner,r.serial,r.name,r.remark) for r in policy.non_drawing_rows}
+    keys=set()
+    for p in scan['parts']:
+        facts=(owners.get(p['file']),p.get('serial'),p.get('name'),p.get('remark'))
+        if (p['match']=='unmatched' and p.get('code') in policy.external_codes or
+                p['match']=='no_code' and facts in allowed and not p.get('code') and 'duplicate_serial' not in p['flags']):
+            keys.add((p['file'],p['table_index'],p['row'],p['match']))
+    return keys
+
+
+def assembly_order(scan, root_number, policy=None):
     """Walk only proven edges. One copy per drawing even when there are several parent paths."""
     drawings={d['file']:d for d in scan['drawings']}
     roots=[d for d in drawings.values() if d.get('number','').casefold()==root_number.strip().casefold()]
-    if not root_number.strip() or len(roots)!=1 or 'ambiguous_title' in roots[0]['flags'] or not roots[0].get('table_count'):
+    if not root_number.strip() or len(roots)!=1 or 'ambiguous_title' in roots[0]['flags'] or not roots[0].get('is_assembly',roots[0].get('table_count')):
         raise ValueError('根图号须对应唯一、有明细表的装配图，不能按文件名推断。')
+    exceptions=_exceptions(scan,policy)
     children=defaultdict(list)
     for p in scan['parts']:
         children[p['file']].append(p)
@@ -75,11 +101,12 @@ def assembly_order(scan, root_number):
         ordered.append(name)
         d=drawings[name]
         if (d.get('table_flags') or 'ambiguous_title' in d['flags'] or
-                d.get('table_count') and not children[name]):
+                d.get('is_assembly',d.get('table_count')) and not children[name]):
             issues.append(dict(path=path,issue='unresolved_assembly'))
             return
         for p in children[name]:
-            if p['match'] in ('standard','external'):
+            if 'duplicate_serial' not in p['flags'] and (p['match'] in ('standard','external') or
+                    (name,p['table_index'],p['row'],p['match']) in exceptions):
                 continue
             if p['match']!='matched' or 'duplicate_serial' in p['flags']:
                 issues.append(dict(path=path,issue='duplicate_serial' if 'duplicate_serial' in p['flags'] else p['match'],
@@ -94,9 +121,12 @@ def audit(scan,policy,source,scope=None):
     affected={p['candidates'][0] for p in scan['parts'] if p['match']=='matched'}
     findings, repairs, hits=[],{},Counter()
     included=set(scope) if scope is not None else {d['file'] for d in scan['drawings']}
-    external=set(policy.external_codes)
+    exceptions=_exceptions(scan,policy)
     for i in scan['issues']:
-        if i['file'] not in included or i['issue']=='unmatched' and i.get('code') in external:
+        if i['file'] not in included:
+            continue
+        if (i['file'],i.get('table_index'),i.get('row'),i['issue']) in exceptions:
+            findings.append(dict(i,severity='info',rule='明确免附图行'))
             continue
         findings.append(dict(i,severity='warning' if i['issue'] in policy.warnings else 'error',rule='图集一致性'))
     for path,d in zip(scan['inventory'],scan['drawings']):
@@ -104,14 +134,14 @@ def audit(scan,policy,source,scope=None):
         if name not in included or name not in scan['snapshots']:
             continue
         sheet=scan['snapshots'][name]
-        kind=('subassembly' if name in affected else 'main') if d['table_count'] else 'part'
+        kind=('subassembly' if name in affected else 'main') if d['is_assembly'] else 'part'
         template=templates.template_id(templates.describe(sheet)[0])
         if d.get('note'):
             findings.append(dict(file=name,severity='warning',rule='解析范围',issue='reader_incomplete',detail=d['note']))
         notes=None
         expected={}
         for rule in policy.rules:
-            if (rule.kind not in ('all',kind) and not (rule.kind=='assembly' and d['table_count']) or
+            if (rule.kind not in ('all',kind) and not (rule.kind=='assembly' and d['is_assembly']) or
                     rule.template_id is not None and template!=rule.template_id or
                     not fnmatchcase(Path(name).as_posix(),rule.files)):
                 continue

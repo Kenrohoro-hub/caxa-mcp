@@ -62,7 +62,10 @@ async def verify(args, tmp):
         async with stdio_client(endpoint,errlog=logs) as (read,write), ClientSession(read,write) as session:
             handshake = await session.initialize()
             names = {t.name for t in (await session.list_tools()).tools}
-            check(len(names) == args.tools and {'caxa_resize_native_circles','caxa_edit_bom_rows','caxa_import_bom_excel','caxa_replace_frame_template'} <= names, sorted(names))
+            check(len(names) == args.tools and {'caxa_resize_native_circles','caxa_edit_bom_rows','caxa_import_bom_excel','caxa_replace_frame_template',
+                  'caxa_apply_title_template','caxa_replace_notes','caxa_transform_profile','caxa_inspect_papers',
+                  'caxa_review_pdf','caxa_publish_plot_set','caxa_compare_usage','caxa_search_projects',
+                  'caxa_audit_project','caxa_check_profile'} <= names, sorted(names))
             async def call(name, **kw):
                 r = await session.call_tool(name,kw)
                 check(not r.isError, str(r.content)[:700])
@@ -74,6 +77,16 @@ async def verify(args, tmp):
                 check(handshake.serverInfo.version == info['Service version'] == host['service']['version'],info)
                 check(host['service']['manifest_consistent'] and Path(host['service']['directory'])==root,host)
                 check(status['service']==host['service'] and status['service']['tool_count']==len(names),status)
+            check(status['service']['expected_crx']=='1.4' and status['plot_pdf']['available'], status['plot_pdf'])
+            check(Path(status['plot_pdf']['executable'])==root/'runtime/python.exe',status['plot_pdf'])
+            check((root/'examples/engineering-rules.json').is_file(), 'Missing rule example')
+            sample_pdf = working/'校验样本.pdf'
+            subprocess.run([codex['command'],'-I','-B','-c',
+                'import sys;from reportlab.pdfgen.canvas import Canvas;c=Canvas(sys.argv[1]);c.rect(20,20,500,700);c.save()',
+                str(sample_pdf)],check=True,cwd=working,env=env,timeout=25)
+            audit=await call('caxa_review_pdf',file_path=str(sample_pdf),compare_path=str(sample_pdf))
+            check(audit['pages'][0]['mode']=='overlay' and not audit['pages'][0]['difference_box'],audit)
+            print('Bundled PDF: render + overlay OK',flush=True)
             a,b = working/'法兰.dxf', working/'四孔改径.dxf'
             drawing = await call('caxa_generate_flange_dxf',output_path=str(a),part_no='TEST-01',material='45钢')
             check(drawing['status']=='saved_and_verified',drawing)
@@ -90,6 +103,9 @@ async def verify(args, tmp):
             circles = await call('caxa_inspect_exb',file_path=str(pic))
             bom = await call('caxa_read_bom',file_path=str(hm))
             check(circles['circles']['match_count']==41 and bom['state']=='bom_read' and bom['rows']['count']==8,bom)
+            hits=await call('caxa_search_projects',folders=[str(working)],query='HM-00')
+            check(hits['count']>0 and hits['file_count']==2,hits)
+            print('Offline project lookup:',hits['count'],'hits',flush=True)
             print('EXB circles:',circles['circles']['match_count'],'BOM rows:',len(bom['rows']['items']),flush=True)
             if 'caxa_review_exb' in names:
                 pages = await call('caxa_list_exb_pages',file_path=str(pic))

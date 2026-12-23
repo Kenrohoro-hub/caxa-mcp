@@ -277,6 +277,9 @@ def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None):
             d['field_check'] = ('unresolved' if any(i['issue'] != 'field_differs' for i in problems)
                                 else 'differs' if problems else 'matched')
         _read_parts(sheet, d, parts)
+        # A native part template can contain a perfectly readable, empty header.
+        # Unknown/hidden tables must still be treated as unresolved subassemblies.
+        d['is_assembly'] = bool(d.get('table_flags') or any(t.get('rows') for t in sheet['tables']))
     issues = field_issues + _check(drawings, parts)
     stamp = exb._revision(json.dumps([str(root), recursive, source, list(inventory.values()), drawings],
                                     sort_keys=True).encode())

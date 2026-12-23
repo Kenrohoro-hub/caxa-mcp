@@ -114,6 +114,9 @@ class DxfMcpWorkflowTests(unittest.IsolatedAsyncioTestCase):
                         "caxa_generate_native_part", "caxa_export_part_parameters", "caxa_generate_part_series",
                         "caxa_replace_frame_template", "caxa_resize_native_circles",
                         "caxa_scan_titleblock_templates", "caxa_export_titleblocks_excel", "caxa_import_titleblocks_excel",
+                        "caxa_inspect_papers", "caxa_search_projects", "caxa_apply_title_template", "caxa_replace_notes",
+                        "caxa_publish_plot_set", "caxa_review_pdf", "caxa_audit_project", "caxa_compare_usage",
+                        "caxa_check_profile", "caxa_transform_profile",
                     })
 
                     async def call(tool, **arguments):

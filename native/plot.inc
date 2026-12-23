@@ -92,10 +92,10 @@ struct Job {
     HWND frame = nullptr, mdi = nullptr, original = nullptr, child = nullptr;
     std::wstring previousPath, previousCaption;
     CRxApDocument *previous = nullptr, *doc = nullptr;
-    enum Step { setup, properties, configured, picker, finished, closing } step = setup;
+    enum Step { opening, setup, properties, configured, picker, finished, closing } step = opening;
     HWND printDialog = nullptr;
     bool viewer = false, restoring = false, changed = false;
-    bool sending = false, changing = false;
+    bool sending = false, changing = false, submitted = false;
     ULONGLONG deadline = 0, readySince = 0;
     std::string error, snapshot;
 
@@ -103,6 +103,24 @@ struct Job {
         return doc && crxDocManager->mdiActiveDocument() == doc && doc->fileName() &&
             !_wcsicmp(doc->fileName(), path.c_str()) && IsWindow(child) &&
             (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0) == child;
+    }
+    const char* opening_reason(WORD command) const {
+        if (!doc) return "missing_document";
+        if (crxDocManager->mdiActiveDocument() != doc) return "active_document_mismatch";
+        if (!doc->fileName()) return "document_path_missing";
+        if (_wcsicmp(doc->fileName(), path.c_str())) return "document_path_mismatch";
+        if (!IsWindow(child)) return "mdi_child_missing";
+        if (GetParent(child) != mdi) return "mdi_parent_mismatch";
+        if ((HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0) != child) return "mdi_child_not_active";
+        if (!command) return "print_command_missing";
+        DWORD childProcess = 0;
+        if (!GetWindowThreadProcessId(child, &childProcess) || childProcess != GetCurrentProcessId())
+            return "mdi_child_process_mismatch";
+        if (!IsWindowEnabled(frame)) return "main_window_disabled";
+        if (GetLastActivePopup(frame) != frame) return "main_popup_active";
+        if (!IsWindow(original)) return "original_window_missing";
+        if (text(original).find(L'*') != std::wstring::npos) return "original_drawing_modified";
+        return "unknown";
     }
     void configure(HWND d) {
         if (!kind(d, L"#32770") || !IsWindowVisible(d) || !IsWindowEnabled(d) ||
@@ -143,6 +161,7 @@ struct Job {
         if (step == configured && !restoring && error.empty() && matches() &&
             settings(d, paper, landscape, true) && settings(d, paper, landscape, false) &&
             matches() && GetLastActivePopup(frame) == d && IsWindowEnabled(ok) && driver(d)) {
+            submitted = true;
             step = picker;
             owner = frame;
             SendMessageW(ok, BM_CLICK, 0, 0);
@@ -157,18 +176,42 @@ struct Job {
         if (changed) return "\"state\":\"cleanup_pending\",\"reason\":\"pdf_viewer_restore_unconfirmed\"";
         if (!restored) return "\"state\":\"cleanup_pending\",\"reason\":\"" +
             (error.empty() ? "plot_document_not_restored" : error) + "\"";
-        if (!error.empty()) return "\"state\":\"failed\",\"reason\":\"" + error + "\"";
+        if (!error.empty()) return std::string(submitted ? "\"state\":\"outcome_unknown\"" :
+            "\"state\":\"failed\",\"submitted\":false") + ",\"reason\":\"" + error + "\"";
         return snapshot + ",\"viewer_was_enabled\":" + (viewer ? "true" : "false") + ",\"pdf_path\":" + quote(pdf.c_str()) +
             ",\"driver\":\"EXB To PDF.drv\",\"output_mode\":\"extents\",\"mapping\":\"fit\",\"restored\":true";
     }
     std::string tick() {
         if (changing) return {};
         const auto now = GetTickCount64();
+        if (step == opening) {
+            // Let CAXA finish the open callback and update its MDI captions. A matching
+            // document pointer alone is not sufficient to authorize the save picker.
+            const auto command = print_command(frame);
+            // CAXA may elide the long path in the main frame caption. Authorize
+            // only the exact MDI child and CRX document path instead.
+            DWORD childProcess = 0;
+            if (!matches() || !command || GetParent(child)!=mdi ||
+                !GetWindowThreadProcessId(child, &childProcess) || childProcess != GetCurrentProcessId() ||
+                !IsWindowEnabled(frame) || GetLastActivePopup(frame)!=frame ||
+                !IsWindow(original) || text(original).find(L'*')!=std::wstring::npos) {
+                if (now < deadline) return {};
+                error = std::string("print_copy_not_ready:") + opening_reason(command);
+                return finish(false);
+            }
+            deadline=now+40000;
+            step=setup;
+            sending=true;
+            SendMessageW(frame, WM_COMMAND, MAKEWPARAM(command, 1), 0);
+            sending=false;
+            return {};
+        }
         if (step == closing) {
             if (!IsWindow(child) && crxDocManager->mdiActiveDocument() == previous &&
                 (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0) == original) {
                 if (!IsWindowEnabled(frame) || GetLastActivePopup(frame) != frame) return finish(false);
-                if (text(original) != previousCaption || !previous->fileName() || previousPath != previous->fileName()) {
+                if (!previous->fileName() || previousPath != previous->fileName() ||
+                    text(original).find(L'*') != std::wstring::npos) {
                     error = "original_drawing_state_changed";
                     return finish(false);
                 }
@@ -187,8 +230,9 @@ struct Job {
             if (!readySince) readySince = now;
             if (now - readySince < 1200) return {};
         }
+        DWORD childProcess = 0;
         if (!IsWindowEnabled(frame) || !matches() || GetParent(child) != mdi ||
-            _wcsicmp(text(child).c_str(), path.c_str())) return finish(false);
+            !GetWindowThreadProcessId(child, &childProcess) || childProcess != GetCurrentProcessId()) return finish(false);
         owner = nullptr;
         if (changed && !restoring) {
             // Reopen the same copy's settings, never submit a second print.
@@ -226,8 +270,8 @@ std::string begin(HWND dispatcher, const std::wstring& path, const std::wstring&
     auto mdi = FindWindowExW(frame, nullptr, L"MDIClient", nullptr);
     auto previous = manager->mdiActiveDocument();
     auto original = (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0);
-    if (!command || !mdi || !original || !previous || !previous->fileName() || text(original).empty() ||
-        !IsWindowEnabled(frame) || GetLastActivePopup(frame) != frame || current)
+    if (!command || !mdi || !original || !previous || !previous->fileName() || text(original).empty() || text(original).find(L'*') != std::wstring::npos ||
+        !IsWindowVisible(frame) || !IsWindowEnabled(frame) || GetLastActivePopup(frame) != frame || current)
         throw QueryError{"print_host_not_ready"};
     if (GetFileAttributesW(pdf.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
         throw QueryError{"pdf_destination_unavailable"};
@@ -242,12 +286,12 @@ std::string begin(HWND dispatcher, const std::wstring& path, const std::wstring&
         job->error = "wrong_print_document";
         return job->finish(false);
     }
-    job->deadline = GetTickCount64() + 45000;
+    // Large EXB copies can take several seconds before CAXA publishes the
+    // matching CRX document and MDI child. Keep waiting without weakening the
+    // exact path/object/ownership checks in tick().
+    job->deadline = GetTickCount64() + 20000;
     if (!SetTimer(dispatcher, 1, 100, nullptr)) return job->finish(false);
     current = std::move(job);
-    current->sending = true;
-    SendMessageW(frame, WM_COMMAND, MAKEWPARAM(command, 1), 0);
-    current->sending = false;
     // The native save picker can outlive the print command. Keep this request
     // running and reject any competing CRX operation until the copy is closed.
     return {};

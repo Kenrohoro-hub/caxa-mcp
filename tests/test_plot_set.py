@@ -27,7 +27,7 @@ class PlotSetTests(TestCase):
             before_plot(key)
             self.calls.append(data)
             if self.fail and len(self.calls)==2:
-                return dict(state=self.fail,request_id=key),None
+                return dict(state=self.fail,request_id=key,submitted=False if self.fail=="failed" else True),None
             return dict(paper(data),request_id=key), b'plot'+data
         def verify(folder,rows,books,python):
             for i,book in enumerate(books):
@@ -65,8 +65,11 @@ class PlotSetTests(TestCase):
         self.assertFalse(result['published'])
         self.assertFalse((self.root/'一').exists())
         self.assertEqual(result['completed_pages'],1)
+        other=Path(result['checkpoint_folder'])/'9999.pdf'
+        other.write_bytes(b'not-owned')
         result=self.run_job()
         self.assertTrue(result['published'])
+        self.assertEqual(other.read_bytes(),b'not-owned')
         self.assertEqual(self.calls,[b'31',b'32',b'32',b'310'])
 
     def test_unknown_never_requeues(self):
@@ -82,3 +85,36 @@ class PlotSetTests(TestCase):
         for opts in ({'pages':[0]}, {'ignore_regions':[[0,0,1,1]]}, {'pages':[1,1]}):
             with self.assertRaises(ValueError):
                 plot_set.caxa_review_pdf('a.pdf',**opts)
+
+    def test_successful_original_receipt_survives_repreview_then_confirmation(self):
+        self.fail='outcome_unknown'
+        result=self.run_job()
+        key=result['receipt']['request_id']
+        scratch=self.root/('caxa-sheet-'+key)
+        (scratch/'saved').mkdir(parents=True)
+        src=scratch/f'plot-{key}.exb'; pdf=scratch/'saved'/'result.pdf'
+        src.write_bytes(b'32');pdf.write_bytes(b'plot32')
+        receipt=dict(paper(b'32'),request_id=key,document_path=str(src),pdf_path=str(pdf),driver='EXB To PDF.drv',
+                     restored=True,output_mode='extents',mapping='fit')
+        with patch.object(native.win32api,'GetTempPath',return_value=str(self.root)), \
+                patch.object(native,'caxa_native_status',return_value=receipt) as status:
+            done=self.run_job()
+        self.assertEqual(status.call_count,2)
+        self.assertTrue(done['published'])
+        self.assertEqual(done['drawings'][1]['action'],'recover')
+        self.assertEqual(self.calls,[b'31',b'32',b'310'])
+        self.assertFalse(scratch.exists())
+
+    def test_submitted_failure_is_never_retried(self):
+        self.fail='outcome_unknown'
+        result=self.run_job();key=result['receipt']['request_id']
+        with patch.object(native,'caxa_native_status',return_value=dict(state='failed',request_id=key,submitted=True)):
+            self.assertEqual(self.run_job()['state'],'receipt_required')
+        self.assertEqual(len(self.calls),2)
+
+    def test_other_file_is_not_removed(self):
+        key=uuid4().hex;folder=self.root/('caxa-sheet-'+key);(folder/'saved').mkdir(parents=True)
+        other=folder/'memo';other.write_bytes(b'keep')
+        with patch.object(native.win32api,'GetTempPath',return_value=str(self.root)),self.assertRaises(ValueError):
+            plot_set._release_native(dict(request_id=key),b'input',b'pdf')
+        self.assertEqual(other.read_bytes(),b'keep')

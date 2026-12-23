@@ -189,15 +189,15 @@ def _resize(expected, edits):
     return sheets._payload(expected['space_name'], lines)
 
 
-def _template(path):
+def _template(path, *, extension='.cfm'):
     batch._validate_name(path.name)
-    if (not path.is_absolute() or path.suffix.lower() != '.cfm' or not path.is_file()
+    if (not path.is_absolute() or path.suffix.lower() != extension or not path.is_file()
             or path.resolve(strict=True) != path):
-        raise ValueError('Select an absolute CAXA .cfm template path.')
+        raise ValueError(f'Select an absolute CAXA {extension} template path.')
     with path.open('rb') as stream:
         data = stream.read(8*1024*1024+1)
     if not 0 < len(data) <= 8*1024*1024:
-        raise ValueError('Choose a nonempty .cfm up to 8 MiB.')
+        raise ValueError(f'Choose a nonempty {extension} up to 8 MiB.')
     return data
 
 

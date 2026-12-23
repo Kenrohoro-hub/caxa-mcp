@@ -3,6 +3,7 @@ import ctypes
 import os
 from pathlib import Path
 
+import pywintypes
 import win32api
 import win32con as con
 import win32gui as gui
@@ -54,16 +55,28 @@ def _filename(dialog, pid):
     return matches[0] if len(matches) == 1 else None
 
 
+def _active_mdi_child(owner):
+    try:
+        mdi = gui.FindWindowEx(owner, 0, 'MDIClient', None)
+        if not mdi:
+            return None, None
+        child = ctypes.windll.user32.SendMessageW(ctypes.c_void_p(mdi), con.WM_MDIGETACTIVE, 0, 0)
+        return mdi, child or None
+    except (OSError, pywintypes.error):
+        return None, None
+
+
 def accept(pid: int, owner: int, staged: Path, result: Path) -> bool:
     """False while waiting. Send IDOK only once and only to the verified picker."""
     dialog = ctypes.windll.user32.GetLastActivePopup(ctypes.c_void_p(owner))
 
     def matches():
+        mdi, child = _active_mdi_child(owner)
         return (dialog and dialog != owner and gui.IsWindow(dialog) and gui.IsWindowVisible(dialog)
                 and gui.IsWindowEnabled(dialog) and not gui.IsWindowEnabled(owner)
                 and gui.GetWindow(dialog, con.GW_OWNER) == owner
                 and process.GetWindowThreadProcessId(owner)[1] == pid
-                and gui.GetWindowText(owner).casefold().endswith(f'[{staged}]'.casefold())
+                and mdi and child and gui.IsWindow(child) and gui.GetParent(child) == mdi
                 and ctypes.windll.user32.GetLastActivePopup(ctypes.c_void_p(owner)) == dialog)
 
     if not matches():

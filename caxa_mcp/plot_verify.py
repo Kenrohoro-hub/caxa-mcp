@@ -71,7 +71,7 @@ def inspect(path, sizes, *, native=True, checks=None):
                 bitmap = rendered.render(scale=1000/max(rendered.get_size()), grayscale=True)
                 try:
                     image = bitmap.to_pil().convert('L')
-                    if image.getextrema()[0] > 245 or image.getextrema()[1] < 10:
+                    if image.getextrema()[0] >= 232 or image.getextrema()[1] < 10 or image.getextrema()[0] == image.getextrema()[1]:
                         raise ValueError(f'Page {i+1} is blank.')
                     if checks is not None:
                         checks.append(quality(image))
@@ -114,7 +114,7 @@ def run(sizes, books, titles=None):
 def visual(pages, compare, ignore_regions, export):
     results = []
     for index in pages:
-        images, sizes = [], []
+        colors, sizes = [], []
         for name in (['before','after'] if compare else ['before']):
             with pdfium.PdfDocument(Path(name+'.pdf')) as doc:
                 if index < 1 or index > len(doc):
@@ -125,17 +125,18 @@ def visual(pages, compare, ignore_regions, export):
                     if not min(size) > 0 or max(size)/min(size) > 30:
                         raise ValueError('Invalid page extent.')
                     sizes.append([round(x*25.4/72,2) for x in size])
-                    bmp = page.render(scale=1800/max(size), grayscale=True)
+                    bmp = page.render(scale=1800/max(size), grayscale=False)
                     try:
-                        images.append(bmp.to_pil().convert('L'))
+                        colors.append(bmp.to_pil().convert('RGB'))
                     finally:
                         bmp.close()
                 finally:
                     page.close()
+        images = [ImageChops.darker(ImageChops.darker(r,g),b) for r,g,b in (im.split() for im in colors)]
         checks = [quality(im) for im in images]
         item = dict(page=index, paper_mm=sizes, checks=checks, mode='audit')
         a = images[0]
-        out = a.convert('RGB')
+        out = colors[0].copy()
         if compare:
             b = images[1]
             aligned = (a.size == b.size and all(abs(x-y) <= .5 for x,y in zip(*sizes)) and
@@ -149,18 +150,22 @@ def visual(pages, compare, ignore_regions, export):
                 ink = [im.point(lambda n: 255 if n < 218 else 0) for im in images]
                 old = ImageChops.subtract(ink[0],ink[1])
                 new = ImageChops.subtract(ink[1],ink[0])
-                delta = ImageChops.lighter(old,new)
+                red,green,blue = ImageChops.difference(*colors).split()
+                color = ImageChops.lighter(ImageChops.lighter(red,green),blue).point(lambda n: 255 if n>12 else 0)
+                color = ImageChops.darker(color,ImageChops.darker(*ink))
+                delta = ImageChops.lighter(color,ImageChops.lighter(old,new))
                 common = ImageChops.darker(*ink).histogram()[255]
                 if common >= .4 * max(1, min(i.histogram()[255] for i in ink)):
                     out = ImageOps.colorize(ImageChops.darker(a,b), '#555555', '#ffffff')
                     out.paste('#cc2432',mask=old); out.paste('#008950',mask=new)
-                    item.update(mode='overlay', removed_pixels=old.histogram()[255], added_pixels=new.histogram()[255],
+                    out.paste('#e5880c',mask=color)
+                    item.update(mode='overlay',color_changed_pixels=color.histogram()[255], removed_pixels=old.histogram()[255], added_pixels=new.histogram()[255],
                                 difference_box=delta.getbbox(), pixels=list(a.size))
                 else:
                     aligned=False
             if not aligned:
                 out = Image.new('RGB',(a.width+b.width+12,max(a.height,b.height)),'#eeeeee')
-                out.paste(a,(0,0)); out.paste(b,(a.width+12,0))
+                out.paste(colors[0],(0,0)); out.paste(colors[1],(a.width+12,0))
                 item.update(mode='side_by_side',reason='alignment_unconfirmed')
         elif checks[0]['warnings'] and checks[0]['ink_box']:
             x,y,r,b = checks[0]['ink_box']

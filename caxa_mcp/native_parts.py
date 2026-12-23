@@ -96,7 +96,41 @@ def _shaft(x, y, steps, chamfer_left=0, chamfer_right=0):
     return [_line(p, q) for p, q in zip(outline, outline[1:]+outline[:1])]
 
 
-def caxa_generate_native_part(output_path: str, part_type: Literal['flange', 'mounting_plate', 'stepped_shaft'],
+def _washer(x,y,outer_d,inner_d):
+    if _size(outer_d)<=_size(inner_d):
+        raise ValueError('外径须大于内径。')
+    return [_circle(x,y,outer_d),_circle(x,y,inner_d)]
+
+
+def _hex_nut(x,y,across_flats,bore_d,angle=0):
+    if _size(across_flats)<=_size(bore_d):
+        raise ValueError('对边尺寸须大于孔径。')
+    a=math.radians(drawing._number(angle)); r=across_flats/math.sqrt(3)
+    points=[[x+r*math.cos(a+i*math.pi/3),y+r*math.sin(a+i*math.pi/3)] for i in range(6)]
+    return [_line(u,v) for u,v in zip(points,points[1:]+points[:1])]+[_circle(x,y,bore_d)]
+
+
+def _key(x,y,length,width):
+    return drawing._expand(dict(type='slot',center=[x,y],length=length,width=width))
+
+
+def _bearing(x,y,outer_d,inner_d,outer_race_d,inner_race_d,ball_d,balls):
+    ds=[_size(d) for d in (inner_d,inner_race_d,outer_race_d,outer_d)]
+    if any(a>=b for a,b in zip(ds,ds[1:])) or _size(ball_d)>(outer_race_d-inner_race_d)/2:
+        raise ValueError('套圈或滚珠尺寸不合理。')
+    return [_circle(x,y,d) for d in ds]+drawing._expand(dict(type='hole_array',center=[x,y],
+        radius=ball_d/2,pitch_radius=(inner_race_d+outer_race_d)/4,count=_count(balls,3,60),angle=0))
+
+
+def _bracket(x,y,length,height,thickness):
+    l,h,t=map(_size,(length,height,thickness))
+    if t>=min(l,h):
+        raise ValueError('角支架厚度须小于两边长度。')
+    pts=[[x,y],[x+l,y],[x+l,y+t],[x+t,y+t],[x+t,y+h],[x,y+h]]
+    return [_line(a,b) for a,b in zip(pts,pts[1:]+pts[:1])]
+
+
+def caxa_generate_native_part(output_path: str, part_type: Literal['flange', 'mounting_plate', 'stepped_shaft', 'washer', 'hex_nut', 'parallel_key', 'bearing', 'angle_bracket'],
                               params: dict[str, Any], origin: list[Any] | None = None,
                               template_path: str | None = None, preview_id: str | None = None) -> dict:
     """Preview a 2D profile in a new EXB. Confirm identical input with preview_id (2027 + CRX 1.0).
@@ -105,7 +139,10 @@ def caxa_generate_native_part(output_path: str, part_type: Literal['flange', 'mo
     flange (center): outer_d, inner_d, pcd, bolt_d, optional bolt_num=4, start_angle=0 degrees CCW.
     mounting_plate (lower left): length, width, corner_holes_d, hole_margin; optional corner_radius=0,
     center_hole_d=0, rows=2, columns=2. Equal pitch. stepped_shaft (left axis): steps=[{d:30,l:40},...],
-    optional chamfer_left=0, chamfer_right=0. Single-page EXB base optional. Never overwrites or edits UI.
+    optional chamfer_left=0, chamfer_right=0. 另有二维示意轮廓（非标准查表）：washer(outer_d,inner_d),
+    hex_nut(across_flats,bore_d,angle=0), parallel_key(length,width), bearing(outer_d,inner_d,outer_race_d,
+    inner_race_d,ball_d,balls) 均以中心定位；angle_bracket(length,height,thickness) 以左下角定位。
+    Single-page EXB base optional. Never overwrites or edits UI.
     """
     origin = [0, 0] if origin is None else origin
     entities = _profile(part_type, params, origin)
@@ -115,7 +152,8 @@ def caxa_generate_native_part(output_path: str, part_type: Literal['flange', 'mo
 
 def _profile(part_type, params, origin):
     x, y, _ = drawing._point(origin)
-    builder = {'flange': _flange, 'mounting_plate': _plate, 'stepped_shaft': _shaft}.get(part_type)
+    builder = {'flange': _flange, 'mounting_plate': _plate, 'stepped_shaft': _shaft, 'washer': _washer,
+               'hex_nut':_hex_nut,'parallel_key':_key,'bearing':_bearing,'angle_bracket':_bracket}.get(part_type)
     if builder is None:
         raise ValueError('Unknown native part type.')
     try:

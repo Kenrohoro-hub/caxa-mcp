@@ -60,7 +60,7 @@ def _expand(drawings, parts, root_number, machines, where_used):
                 continue
             if part['flags']:
                 warnings.append(dict(row,issue='metadata_differs',details=part['flags'],excluded=False))
-            if child and by_file[child].get('table_count'):
+            if child and by_file[child].get('is_assembly', by_file[child].get('table_count')):
                 if len(chain)>=32:
                     warnings.append(dict(row,issue='depth_limit',target=child,excluded=True))
                 elif unit not in ('','件','套','台','个','组','pcs','pc') or Decimal(part['quantity'])%1:

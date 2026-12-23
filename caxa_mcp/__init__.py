@@ -5,7 +5,7 @@ Model Context Protocol Server for CAXA CAD (数码大方 电子图板)
 
 from .cad_engine import CADEngine
 from .caxa_controller import CAXAController
-__version__ = "1.5.0.dev0"
+__version__ = "1.6.0.dev0"
 __all__ = ["CADEngine", "CAXAController", "mcp", "__version__"]
 
 

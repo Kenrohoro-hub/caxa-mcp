@@ -252,6 +252,22 @@ class DriverTests(TestCase):
             filename.assert_not_called()
             post.assert_not_called()
 
+    def test_picker_matches_mdi_path_when_frame_caption_is_elided(self):
+        staged = Path(r'C:\very\long\temporary\plot-abc.exb')
+        with (patch.object(plot_picker, '_filename', return_value=None) as filename,
+              patch.object(plot_picker.ctypes.windll.user32, 'GetLastActivePopup', return_value=12),
+              patch.object(plot_picker.gui, 'IsWindow', return_value=True),
+              patch.object(plot_picker.gui, 'IsWindowVisible', return_value=True),
+              patch.object(plot_picker.gui, 'IsWindowEnabled', side_effect=lambda h: h == 12),
+              patch.object(plot_picker.gui, 'GetWindow', return_value=42),
+              patch.object(plot_picker.gui, 'GetWindowText', side_effect=lambda h: str(staged) if h == 44 else '无标题...'),
+              patch.object(plot_picker.gui, 'FindWindowEx', return_value=43),
+              patch.object(plot_picker.ctypes.windll.user32, 'SendMessageW', return_value=44),
+              patch.object(plot_picker.gui, 'GetParent', return_value=43),
+              patch.object(plot_picker.process, 'GetWindowThreadProcessId', return_value=(1, 3))):
+            self.assertFalse(plot_picker.accept(3, 42, staged, staged.parent / 'saved/result.pdf'))
+            filename.assert_called_once()
+
     def test_native_filename_edit_inside_comboboxex(self):
         gui = plot_picker.gui
         with (patch.object(gui, 'GetClassName', side_effect={1: '#32770', 2: 'ComboBoxEx32', 3: 'ComboBox', 4: 'Edit'}.__getitem__),
@@ -315,3 +331,69 @@ for i in range(3):
                 plot._verify(folder, rows, [{'pages': [0]}], python)
             plot._verify(folder, rows, [{'pages': [1]}, {'pages': [1]}], python)
             self.assertTrue(all((folder/f'book-{i}.pdf').is_file() for i in range(2)))
+
+class ReceiptTests(TestCase):
+    def test_ordinary_plot_requires_guard_and_does_not_repeat_unknown(self):
+        ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy'])
+        with TemporaryDirectory() as tmp,patch.object(native.win32api,'GetTempPath',return_value=tmp), \
+                patch.object(native,'caxa_native_status',side_effect=lambda key=None:ready if not key else dict(state='unknown_request',request_id=key)), \
+                patch.object(native,'_submit',return_value=dict(state='outcome_unknown')) as submit:
+            result,_=native.sheet_copy(b'sample',design='plot_pdf_copy')
+            self.assertEqual(result['required'],'plot_original_guard')
+            submit.assert_not_called()
+            ready['capabilities'].append('plot_original_guard')
+            result,_=native.sheet_copy(b'sample',design='plot_pdf_copy')
+            retry,_=native.sheet_copy(b'sample',design='plot_pdf_copy')
+            self.assertEqual(retry['state'],'receipt_required')
+            self.assertEqual(retry['request_id'],result['request_id'])
+            submit.assert_called_once()
+
+    def test_native_material_survives_until_checkpoint(self):
+        ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy','plot_original_guard'])
+        def completed(host,key,*a,**kw):
+            folder=Path(tmp).resolve()/('caxa-sheet-'+key)
+            pdf=folder/'saved'/'result.pdf';pdf.parent.mkdir();pdf.write_bytes(b'plot')
+            return dict(paper(b'3h'),request_id=key,document_path=str(folder/f'plot-{key}.exb'),pdf_path=str(pdf),
+                        driver='EXB To PDF.drv',restored=True,output_mode='extents',mapping='fit')
+        with TemporaryDirectory() as tmp, patch.object(native.win32api,'GetTempPath',return_value=tmp), \
+                patch.object(native,'caxa_native_status',return_value=ready),patch.object(native,'_submit',side_effect=completed):
+            receipt,data=native.sheet_copy(b'3h',design='plot_pdf_copy',before_plot=lambda k:None)
+            self.assertEqual(data,b'plot')
+            self.assertEqual((Path(tmp)/('caxa-sheet-'+receipt['request_id'])/'saved/result.pdf').read_bytes(),data)
+
+    def test_release_native_removes_matching_ordinary_marker(self):
+        from caxa_mcp import plot_set
+        key = uuid4().hex
+        original, pdf = b'3h', b'plot'
+        row = {'request_id': key}
+        with TemporaryDirectory() as tmp, patch.object(native.win32api, 'GetTempPath', return_value=tmp):
+            folder = Path(tmp) / ('caxa-sheet-' + key)
+            source = folder / ('plot-' + key + '.exb')
+            result = folder / 'saved/result.pdf'
+            result.parent.mkdir(parents=True)
+            source.write_bytes(original)
+            result.write_bytes(pdf)
+            marker = native._print_marker(original)
+            marker.write_bytes(key.encode('ascii'))
+            plot_set._release_native(row, original, pdf)
+            self.assertFalse(folder.exists())
+            self.assertFalse(marker.exists())
+
+    def test_real_color_change_and_blank_gray(self):
+        from caxa_mcp import plot_set
+        runtime=plot.runtime_status()
+        if not runtime['available']:self.skipTest('Optional PDF runtime unavailable')
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp).resolve()
+            subprocess.run([runtime['executable'],'-I','-B','-c', '''
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject,NameObject
+for i,op in enumerate((b'0.95 g 0 0 595 841 re f',b'1 0 0 RG',b'0 1 0 RG')):
+ w=PdfWriter();p=w.add_blank_page(width=595,height=841)
+ s=DecodedStreamObject();s.set_data(op if not i else b'10 10 570 820 re S '+op+b' 5 w 30 30 200 300 re S')
+ p[NameObject('/Contents')]=w._add_object(s);w.add_metadata({'/Producer':'EXB To PDF'});w.write(str(i)+'.pdf')
+'''],cwd=tmp,check=True,timeout=20)
+            with self.assertRaisesRegex(ValueError,'blank'):
+                plot._verify(folder,[dict(file='gray',paper_mm=[210,297])],[],runtime['executable'])
+            r=plot_set.caxa_review_pdf(str(folder/'1.pdf'),str(folder/'2.pdf'))['pages'][0]
+            self.assertEqual(r['mode'],'overlay');self.assertGreater(r['color_changed_pixels'],0)

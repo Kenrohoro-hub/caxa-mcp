@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import stat
+import sys
 import subprocess
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -139,6 +140,8 @@ def _dxf(entities):
 
 def _pdf_python():
     default = Path.home() / '.cache/codex-runtimes/codex-primary-runtime/dependencies/python/python.exe'
+    if (Path(__file__).resolve().parents[1]/'BUILD-INFO.txt').is_file():
+        default = Path(sys.executable)
     path = Path(os.environ.get('CAXA_REPORT_PYTHON') or default)
     if not path.is_absolute() or path.suffix.lower() != '.exe' or not path.is_file():
         raise ValueError('Set CAXA_REPORT_PYTHON to a local Python with reportlab and pypdf.')
@@ -250,7 +253,7 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
             return scan
     scope, audit = None, None
     if root_number is not None:
-        scope, unresolved = engineering.assembly_order(scan, root_number)
+        scope, unresolved = engineering.assembly_order(scan, root_number, enterprise)
         if unresolved:
             return dict(state='delivery_blocked',published=False,reason='unresolved_assembly',issues=unresolved,
                         confirmed_files=scope)

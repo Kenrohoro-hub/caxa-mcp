@@ -20,6 +20,9 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <map>
+#include "gemat3d.h"
+#include "geline3d.h"
 
 namespace {
 struct QueryError { std::string reason; };
@@ -265,6 +268,7 @@ void callouts(std::ostringstream& out, CRxDbBlockTableRecord& space) {
 
 #include "design.inc"
 #include "drawing.inc"
+#include "engineering.inc"
 
 // Only call immediately after loading this particular database. getPaperSize alone
 // is not reliable when a different document has subsequently been loaded.
@@ -471,13 +475,23 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload, const std::string
     check(papers->getAt(name.c_str(), id), "lookup_fill_paper");
     if (id.isNull() || !(id == papers->CurrentPaperId())) throw QueryError{"drawing_space_mismatch"};
     CRxDbPaperTableRecord* record = nullptr;
-    check(papers->getAt(name.c_str(), record, op == "replace_frame_copy" ? CRxDb::kForWrite : CRxDb::kForRead), "open_fill_paper");
+    check(papers->getAt(name.c_str(), record, (op == "replace_frame_copy" || op == "replace_title_copy") ? CRxDb::kForWrite : CRxDb::kForRead), "open_fill_paper");
     if (!record) throw QueryError{"paper_record_unavailable"};
     const std::unique_ptr<CRxDbPaperTableRecord, Close> page(record);
     if (op == "edit_bom_copy") return apply_bom(db, *page, input);
     if (op == "resize_circles_copy") return resize_circles(db, input);
     if (op == "audit_links_copy" && name == payload) return;
     if (op == "edit_rows_copy") { edit_rows(db, *page, input); return refresh_bom(*page); }
+    if (op == "edit_text_copy") return direct_texts(db,nullptr,&input);
+    if (op == "transform_copy") return transform_profile(db,input);
+    if (op == "replace_title_copy") {
+        const auto path = dir + L"\\template.chd";
+        const auto attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+            FILE_ATTRIBUTE_DEVICE)) || name != payload) throw QueryError{"invalid_title_input"};
+        check(page->setTitleByFile(path.c_str()),"set_title_by_file");
+        return;
+    }
     if (op == "replace_frame_copy") {
         const auto path = dir + L"\\template.cfm";
         const auto attrs = GetFileAttributesW(path.c_str());
@@ -526,7 +540,8 @@ std::string advance_plot() {
 }
 
 std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstring& changes, const std::string& op) {
-    const bool design = op == "inspect_design_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy";
+    const bool design = op == "replace_title_copy" || op == "inspect_text_copy" || op == "edit_text_copy" ||
+                        op == "transform_copy" || op == "inspect_design_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy";
     try {
         auto manager = crxDocManager;
         if (!manager || !manager->isApplicationContext()) throw QueryError{"application_context_unavailable"};
@@ -552,7 +567,8 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
         {
             CRxDbDatabase db(blank, !blank);
             if (!blank) check(db.readDwgFile(path.c_str()), "read_staged_exb");
-            if (printing || op == "inspect_paper_copy") data = paper_snapshot(db, path.c_str(), paper, landscape);
+            if (op == "inspect_pages_copy") data = page_inventory(db,path.c_str());
+            else if (printing || op == "inspect_paper_copy") data = paper_snapshot(db, path.c_str(), paper, landscape);
             else if (op == "inspect_profile_copy") {
                 data = sheet_snapshot(&db, path.c_str(), true);
                 std::ostringstream out;
@@ -562,7 +578,7 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
                 out << ']';
                 check_size(out);
                 data = out.str();
-            } else if (changes.empty()) data = sheet_snapshot(&db, path.c_str(), design);
+            } else if (changes.empty()) data = extra_snapshot(db,op,sheet_snapshot(&db, path.c_str(), design));
             else {
                 if (drawing) {
                     prior = drawing_rows(db, 0, nullptr);
@@ -580,7 +596,7 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
         if (!changes.empty()) {
             CRxDbDatabase reopened(false, true);
             check(reopened.readDwgFile(dest.c_str()), "reopen_new_exb");
-            data = sheet_snapshot(&reopened, dest.c_str(), design || drawing);
+            data = extra_snapshot(reopened,op,sheet_snapshot(&reopened, dest.c_str(), design || drawing));
             if (drawing) {
                 std::ostringstream out;
                 out.imbue(std::locale::classic());

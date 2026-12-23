@@ -47,6 +47,7 @@ dependencies = [
 
 [project.optional-dependencies]
 exb = ["ezexb==0.3.4"]
+plots = ["pypdf==6.21.4", "pypdfium2==5.14.0", "reportlab==4.4.9", "charset-normalizer==3.5.2"]
 examples = ["matplotlib>=3.8.0"]
 
 [project.urls]

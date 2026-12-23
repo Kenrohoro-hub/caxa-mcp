@@ -16,8 +16,10 @@ $python = (Resolve-Path -LiteralPath (Join-Path $root '.venv/Scripts/python.exe'
 $crx = (Resolve-Path -LiteralPath (Join-Path $root 'build/native-2027-candidate/CaxaNativeControl.crx')).ProviderPath
 $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))
 if (!$binary.Contains('draw_copy') -or !$binary.Contains('inspect_profile_copy') -or !$binary.Contains('draft_annotations') -or !$binary.Contains('explicit_clear') `
-    -or !$binary.Contains('inspect_paper_copy') -or !$binary.Contains('plot_pdf_copy')) {
-    throw 'CRX lacks required drawing operations. Build the 1.3 candidate before packaging.'
+    -or !$binary.Contains('inspect_paper_copy') -or !$binary.Contains('plot_pdf_copy') `
+    -or !$binary.Contains('plot_original_guard') -or !$binary.Contains('edit_text_copy') -or !$binary.Contains('inspect_pages_copy') `
+    -or !$binary.Contains('replace_title_copy') -or !$binary.Contains('transform_copy')) {
+    throw 'CRX lacks required drawing operations. Build the 1.4 candidate before packaging.'
 }
 $uv = (Get-Command uv -CommandType Application | Select-Object -First 1).Source
 
@@ -25,7 +27,7 @@ Push-Location -LiteralPath $root
 try {
     $commit = git rev-parse HEAD
     if ($LASTEXITCODE) { throw 'Cannot identify the source commit.' }
-    git diff --quiet HEAD -- server.py caxa_mcp pyproject.toml native
+    git diff --quiet HEAD -- server.py caxa_mcp pyproject.toml native packaging examples/engineering-rules.json
     if ($LASTEXITCODE) { throw 'Package a committed server and CRX build; runtime sources differ from HEAD.' }
 
     $pins = & $uv --no-config pip freeze --python $python | Where-Object { $_ -match '^[a-zA-Z0-9._-]+==\S+$' -and $_ -notmatch '^caxa[-_]mcp==' }
@@ -47,7 +49,7 @@ try {
     $pinsPath = Join-Path $staging 'constraints.txt'
     $null = [IO.Directory]::CreateDirectory($bundle)
     try {
-        git archive --format=zip "--output=$appZip" $commit -- server.py caxa_mcp LICENSE
+        git archive --format=zip "--output=$appZip" $commit -- server.py caxa_mcp LICENSE examples/engineering-rules.json
         if ($LASTEXITCODE) { throw 'Cannot archive the committed application.' }
         Expand-Archive -LiteralPath $appZip -DestinationPath $bundle
         $version = '3.14.11'
@@ -63,7 +65,7 @@ try {
         $pins | Set-Content -LiteralPath $pinsPath -Encoding utf8
         $relativePins = Resolve-Path -LiteralPath $pinsPath -Relative
         & $uv --no-config --no-cache pip install --no-sources --no-build --default-index https://pypi.org/simple --link-mode copy `
-            --python $embeddedPython --target $wheelTarget --constraint $relativePins --requirement pyproject.toml --extra exb
+            --python $embeddedPython --target $wheelTarget --constraint $relativePins --requirement pyproject.toml --extra exb --extra plots
         if ($LASTEXITCODE) { throw 'Failed to stage runtime dependencies.' }
         $sitePackages = Join-Path $runtime 'Lib/site-packages'
         $null = [IO.Directory]::CreateDirectory($sitePackages)
@@ -74,7 +76,7 @@ try {
         $null = [IO.Directory]::CreateDirectory($modules)
         Copy-Item -LiteralPath $crx -Destination $modules
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'run-app.cmd'), (Join-Path $PSScriptRoot 'check-env.cmd') -Destination $bundle
-        $metadata = & $embeddedPython -B -c 'import asyncio, json, ezexb, win32pipe; from caxa_mcp import __version__; from caxa_mcp.server import mcp; print(json.dumps([__version__,len(asyncio.run(mcp.list_tools()))]))'
+        $metadata = & $embeddedPython -B -c 'import asyncio, json, ezexb, win32pipe, pypdf, pypdfium2, reportlab; from caxa_mcp import __version__; from caxa_mcp.server import mcp; print(json.dumps([__version__,len(asyncio.run(mcp.list_tools()))]))'
         if ($LASTEXITCODE) { throw 'Embedded MCP metadata check failed.' }
         $service, $tools = $metadata | ConvertFrom-Json
         if (!$service -or !$tools) { throw 'Missing embedded service version or tool count.' }

@@ -43,6 +43,36 @@ def _section(item):
         yield dict(type='thin_line', start=p, end=q)
 
 
+def _expand(item):
+    kind=item.get('type')
+    if kind=='section_lines':
+        return _section(item)
+    if kind=='rectangle' and item.keys()=={'type','p1','p2'}:
+        x,y,_=_point(item['p1']); u,v,_=_point(item['p2'])
+        return _expand(dict(type='polyline',points=[[x,y],[u,y],[u,v],[x,v]],closed=True))
+    if kind=='polyline' and not item.keys()-{'type','points','closed'}:
+        pts=item.get('points'); closed=item.get('closed',False)
+        if type(closed)!=bool or not isinstance(pts,list) or not (3 if closed else 2)<=len(pts)<=65:
+            raise ValueError('折线请指定顶点列表及布尔值 closed。')
+        return [dict(type='line',start=a,end=b) for a,b in zip(pts,pts[1:]+(pts[:1] if closed else []))]
+    if kind=='hole_array' and item.keys()=={'type','center','pitch_radius','radius','count','angle'}:
+        x,y,_=_point(item['center']); r=_number(item['radius']); pitch=_number(item['pitch_radius'])
+        n=item['count']; angle=math.radians(_number(item['angle']))
+        if type(n)!=int or not 2<=n<=64 or not 0<r<pitch*math.sin(math.pi/n):
+            raise ValueError('孔阵列数量或孔间距不正确。')
+        return [dict(type='circle',center=[x+pitch*math.cos(a),y+pitch*math.sin(a)],radius=r)
+                for a in (angle+math.tau*i/n for i in range(n))]
+    if kind=='slot' and item.keys()=={'type','center','length','width'}:
+        x,y,_=_point(item['center']); length=_number(item['length']); r=_number(item['width'])/2
+        if not length>2*r>0:
+            raise ValueError('水平长圆孔总长须大于宽度。')
+        a,b=x-length/2+r,x+length/2-r
+        return [dict(type='line',start=[a,y+s*r],end=[b,y+s*r]) for s in (-1,1)]+[
+            dict(type='arc',center=[u,y],radius=r,start_angle=l,end_angle=h) for u,l,h in
+            ((a,90,270),(b,0,90),(b,270,360))]
+    return [item]
+
+
 def _encode(entities, blank):
     if not 1 <= len(entities) <= 64:
         raise ValueError('Supply 1–64 drawing entities.')
@@ -50,7 +80,7 @@ def _encode(entities, blank):
     for item in entities:
         if not isinstance(item, dict):
             raise ValueError('Each drawing item must be an object.')
-        expanded.extend(_section(item) if item.get('type') == 'section_lines' else [item])
+        expanded.extend(_expand(item))
         if len(expanded) > 64:
             raise ValueError('At most 64 entities after expanding section lines.')
     for item in expanded:
@@ -108,7 +138,7 @@ def _encode(entities, blank):
 def _equal(x, y):
     if isinstance(x, list):
         return isinstance(y, list) and len(x) == len(y) and all(_equal(a, b) for a, b in zip(x, y))
-    if isinstance(x, float):
+    if type(x) in (int, float):
         return type(y) in (int, float) and math.isclose(x, y, rel_tol=1e-12, abs_tol=1e-7)
     return x == y
 
@@ -158,6 +188,8 @@ def caxa_create_native_exb(output_path: str, entities: list[dict[str, Any]], tem
     (increasing degrees, CCW), {type:text,insert:[x,y],height:h,text:plain string}. Stored units.
     CRX 1.1 also supports centerline/thin_line (like line), aligned_dimension(start,end,offset),
     diameter_dimension(center,radius,angle degrees), section_lines(lower_left,upper_right,pitch,angle ±45).
+    rectangle(p1,p2), polyline(points,closed), slot(center,length,width) horizontal and
+    hole_array(center,pitch_radius,radius,count,angle) expand to native primitives.
     64 objects after expansion. New dimensions are not associative. No existing dimension updates.
     Publish only after native reopen and per-entity readback.
     """

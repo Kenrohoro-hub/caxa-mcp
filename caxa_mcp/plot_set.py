@@ -1,6 +1,5 @@
 """Checkpointed, immutable plot sets; all reuse is verified on disk and re-rendered."""
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -51,25 +50,96 @@ def _previous(base):
     return rows,exb._revision(raw)
 
 
-def _resume(job, plan_id, rows):
+def _not_sent(receipt):
+    return (receipt['state'] in ('bad_request','not_started') or
+            receipt['state']=='failed' and receipt.get('submitted') is False)
+
+
+def _pending(job):
     if not job.exists():
-        return None
+        return {}
     plot._folder(job)
+    pending={}
+    for n in range(128):
+        marker=job/f'{n}.pending'
+        if not marker.exists() or (job/f'{n}.json').exists():
+            continue
+        key=native._key(_read(marker,64).decode('ascii'))
+        receipt=native.caxa_native_status(key)
+        if receipt.get('request_id')!=key or not (_not_sent(receipt) or receipt['state']=='sheet_read'):
+            return dict(state='receipt_required',page=n+1,request_id=key,receipt=receipt,
+                        next_action='query_original_receipt_only',published=False)
+        pending[n]=receipt
+    return pending
+
+
+def _release_native(row, original, pdf):
+    """Remove only a matching completed, checkpointed native job, never a user path."""
+    key=native._key(row['request_id'])
+    folder=Path(native.win32api.GetTempPath()).resolve(strict=True)/('caxa-sheet-'+key)
+    if not folder.exists():
+        return
+    src=folder/f'plot-{key}.exb'
+    result=folder/'saved'/'result.pdf'
+    plot._folder(result.parent)
+    if set(folder.iterdir())!={src,result.parent} or set(result.parent.iterdir())!={result}:
+        raise ValueError('原生暂存目录出现未知文件，保留现场。')
+    if _read(src)!=original or _read(result)!=pdf:
+        raise ValueError('原生暂存材料发生变化。')
+    _remove_owned(result,pdf)
+    _remove_owned(src,original)
+    result.parent.rmdir()
+    folder.rmdir()
+    # Ordinary plots keep a receipt marker outside the private folder while
+    # the CAXA callback is in flight; remove only this request's marker.
+    native._remove_print_marker(original, key)
+
+
+def _recover(receipt, row, original):
+    key=native._key(receipt['request_id'])
+    folder=Path(native.win32api.GetTempPath()).resolve(strict=True)/('caxa-sheet-'+key)
+    src=folder/f'plot-{key}.exb'
+    result=folder/'saved'/'result.pdf'
+    if (not native._same_path(receipt.get('document_path'),src) or not native._same_path(receipt.get('pdf_path'),result)
+            or receipt.get('driver')!='EXB To PDF.drv' or receipt.get('restored') is not True
+            or receipt.get('output_mode')!='extents' or receipt.get('mapping')!='fit'
+            or any(row[k]!=v for k,v in plot._paper(receipt).items()) or _read(src)!=original):
+        raise ValueError('原回执无法与图纸及打印输出对应，不重发。')
+    return _read(result)
+
+
+def _resume(job, plan_id, rows, pending, selected):
+    if not job.exists():
+        return
     if _read(job/'job.json',4096) != _data({'plan':plan_id}):
-        raise ValueError('任务目录和当前预览不同。')
+        raise ValueError('目标目录已有另一组断点。请核对原任务，禁止用新参数覆盖。')
     for n,row in enumerate(rows):
         record = job/f'{n}.json'
         if record.exists():
             result = json.loads(_read(record,4096))
-            if result['source_revision'] != row['source_revision'] or result['file'] != row['file']:
+            if (result['source_revision'] != row['source_revision'] or result['file'] != row['file'] or
+                    _read(job/f'{n}.pending',64)!=native._key(result['request_id']).encode('ascii')):
                 raise ValueError('断点记录不是当前图纸。')
             if result['pdf_revision'] != exb._revision(_read(job/f'{n}.pdf')):
                 raise ValueError('断点 PDF 已发生变化。')
-            row.update(action='resume',pdf_revision=result['pdf_revision'],request_id=result.get('request_id'))
-        elif (job/f'{n}.pending').exists():
-            request = native._key(_read(job/f'{n}.pending',64).decode('ascii'))
-            return dict(state='receipt_required',file=row['file'],request_id=request,
-                        receipt=native.caxa_native_status(request),next_action='query_original_receipt_only',published=False)
+            row.update(action='resume',pdf_revision=result['pdf_revision'],request_id=result['request_id'])
+        elif n in pending:
+            receipt=pending[n]
+            if _not_sent(receipt):
+                row['retry_unsubmitted']=receipt['request_id']
+            else:
+                data=_recover(receipt,row,batch._read_unchanged(selected[row['file']],row['source_revision']))
+                row.update(action='recover',pdf_revision=exb._revision(data),request_id=receipt['request_id'])
+
+
+def _checkpoint(row):
+    return _data({k:row[k] for k in ('file','source_revision','request_id','pdf_revision')})
+
+
+def _remove_owned(path, expected):
+    if _read(path,len(expected))!=expected:
+        raise ValueError('断点文件已改变，保留现场。')
+    path.unlink()
 
 
 def _relative(row,group):
@@ -102,7 +172,11 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
     """
     root, output = batch._folders(folder_path,output_folder)
     plot._folder(output)
+    job = output.with_name('.caxa-plot-'+exb._revision(str(output).casefold().encode())[:24])
     with _desktop_operation():
+        pending = _pending(job)
+        if 'state' in pending:
+            return dict(pending,checkpoint_folder=str(job))
         if order in ('number','assembly'):
             from . import drawing_set, engineering
             scan = drawing_set._scan(root,recursive,'native_file')
@@ -160,12 +234,9 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                 raise ValueError('变更册文件名冲突。')
             books.append(dict(paper=None,output_path=str(target),pages=dirty))
         plan_id = exb._revision(_data(plan))
-        job = output.with_name('.caxa-plot-'+plan_id[:24])
-        pending = _resume(job,plan_id,rows)
-        if pending:
-            return dict(pending,checkpoint_folder=str(job))
+        _resume(job,plan_id,rows,pending,selected)
         key = exb._revision(_data(plan))
-        count = sum(row['action'] not in ('reuse','resume') for row in rows)
+        count = sum(row['action'] not in ('reuse','resume','recover') for row in rows)
         plan.update(checkpoint_folder=str(job),print_count=count,reuse_count=len(rows)-count)
         def unchanged():
             if _previous(previous_folder)[1] != prior or plot._selection(root,recursive,files) != selected:
@@ -188,15 +259,19 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                 target = temp/f'{i}.pdf'
                 if row['action']=='resume':
                     data = _read(job/target.name)
+                elif row['action']=='recover':
+                    data=_recover(pending[i],row,batch._read_unchanged(selected[row['file']],row['source_revision']))
                 elif row['action']=='reuse':
                     data = _reuse(previous_folder,row,group_by_paper)
                 else:
                     src = batch._read_unchanged(selected[row['file']],row['source_revision'])
                     marker = job/f'{i}.pending'
+                    if 'retry_unsubmitted' in row:
+                        _remove_owned(marker,row['retry_unsubmitted'].encode('ascii'))
                     failure = plot._stage_page(src,row,target,before_plot=lambda k:_write(marker,k.encode('ascii')))
                     if failure:
-                        if failure['receipt']['state'] in ('not_started','failed','bad_request') and marker.is_file():
-                            marker.rename(job/f'{i}.{native._key(marker.read_text("ascii"))}.failed')
+                        if _not_sent(failure['receipt']) and marker.is_file() and failure['receipt'].get('request_id'):
+                            _remove_owned(marker,native._key(failure['receipt']['request_id']).encode('ascii'))
                         return {**plan,**failure,'completed_pages':i}
                     data = _read(target)
                 if exb._revision(data) != row['pdf_revision']:
@@ -209,8 +284,15 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                         folder = Path(one).resolve(strict=True)
                         _write(folder/'0.pdf',data)
                         plot._verify(folder,[row],[],runtime['executable'])
-                    _write(job/target.name,data)
-                    _write(job/f'{i}.json',_data({k:row[k] for k in ('file','source_revision','request_id','pdf_revision')}))
+                    if not (job/target.name).exists():
+                        _write(job/target.name,data)
+                    elif _read(job/target.name)!=data:
+                        raise ValueError('断点中存在不同版本的页面。')
+                    _write(job/f'{i}.json',_checkpoint(row))
+                    try:
+                        _release_native(row,batch._read_unchanged(selected[row['file']],row['source_revision']),data)
+                    except (OSError,ValueError):
+                        row['native_cleanup_pending']=row['request_id']
             plot._verify(temp,rows,books,runtime['executable'])
             for i,book in enumerate(books):
                 book['pdf_revision'] = exb._revision((temp/f'book-{i}.pdf').read_bytes())
@@ -232,12 +314,22 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
         # Remove only this plan's regular checkpoint files, never unrecognized contents.
         try:
             plot._folder(job)
-            for entry in job.iterdir():
-                if re.fullmatch(r'job\.json|\d+\.(?:json|pdf|pending|[0-9a-f]{32}\.failed)',entry.name) and not entry.is_symlink():
-                    entry.unlink()
+            for i,row in enumerate(rows):
+                if row['action']=='reuse':
+                    continue
+                record=job/f'{i}.json'
+                if _read(record,4096)!=_checkpoint(row):
+                    raise ValueError('断点已变化。')
+                page=job/f'{i}.pdf'
+                if exb._revision(_read(page))!=row['pdf_revision']:
+                    raise ValueError('断点页已变化。')
+                _remove_owned(job/f'{i}.pending',row['request_id'].encode('ascii'))
+                page.unlink()
+                _remove_owned(record,_checkpoint(row))
+            _remove_owned(job/'job.json',_data({'plan':plan_id}))
             job.rmdir()
             plan.pop('checkpoint_folder')
-        except OSError:
+        except (ValueError,OSError):
             plan['cleanup_pending']=str(job)
         return dict(plan,state='batch_verified',published=True,manifest=str(output/'plots.json'))
 

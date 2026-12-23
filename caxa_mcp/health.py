@@ -38,7 +38,7 @@ def status(host, crx, names):
         build = dict(line.split(': ', 1) for line in manifest.read_text('ascii',errors='replace').splitlines() if ': ' in line)
     service = {'version': __version__, 'tool_count': len(names), 'directory': str(root),
                'executable': sys.executable, 'python': platform.python_version(),
-               'build_commit': build.get('Server commit'), 'expected_crx': '1.3',
+               'build_commit': build.get('Server commit'), 'expected_crx': '1.4',
                'manifest_consistent': (build.get('Service version') == __version__ and
                                        build.get('MCP tools') == str(len(names))) if build else None}
     packages = _packages()
@@ -68,6 +68,14 @@ def status(host, crx, names):
         actions[action] = {'available': reason is None, 'reason': reason}
     add('offline_dxf', reader=False)
     add('offline_exb')
+    add('search_projects')
+    add('audit_project')
+    add('compare_usage')
+    add('inspect_papers','inspect_pages_copy')
+    add('apply_title_template','replace_title_copy','inspect_design_copy','fill_copy')
+    add('replace_notes','inspect_text_copy','edit_text_copy')
+    add('check_profile','inspect_profile_copy')
+    add('transform_profile','inspect_profile_copy','transform_copy')
     add('open_exb', 'open_exb', reader=False)
     add('read_saved_sheet', 'inspect_copy')
     add('fill_title', 'inspect_copy', 'fill_copy')
@@ -81,10 +89,14 @@ def status(host, crx, names):
     add('draft_annotations', 'draw_copy', 'draft_annotations')
     add('read_native_profile', 'inspect_profile_copy')
     add('resize_circles', 'inspect_design_copy', 'resize_circles_copy')
-    add('batch_print_pdf', 'inspect_paper_copy', 'plot_pdf_copy')
+    add('batch_print_pdf', 'inspect_paper_copy', 'plot_pdf_copy', 'plot_original_guard')
     plot = plot_pdf.runtime_status()
     if actions['batch_print_pdf']['available'] and not plot['available']:
         actions['batch_print_pdf'] = plot
+    actions['review_pdf'] = dict(plot)
+    add('publish_plot_set','plot_original_guard','inspect_paper_copy','plot_pdf_copy')
+    if actions['publish_plot_set']['available'] and not plot['available']:
+        actions['publish_plot_set']=plot
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],
                                     'reason': excel.get('reason') or actions['offline_exb']['reason']}

@@ -13,7 +13,7 @@ def _index(scan, side, issues):
         key = d.get('number', '').casefold()
         if not key or {'duplicate_number', 'ambiguous_title'} & set(d['flags']):
             blocked.add(key)
-            uncertain_names.add(Path(d['file']).stem.casefold())
+            uncertain_names.update((Path(d['file']).stem.casefold(), d['file'].casefold()))
         else:
             known[key] = d
         if d.get('note'):
@@ -113,7 +113,7 @@ def _diff(old, new, history=None):
         target = remap.get(key, key)
         left, right = a.get(key), b.get(target)
         info = dict(number=(right or left)['number'], before_file=left and left['file'], after_file=right and right['file'])
-        if key in blocked_a or target in blocked_b or (not left and key in names_a) or (not right and target in names_b):
+        if key in blocked_a or target in blocked_b or (not left and (key in names_a or right['file'].casefold() in names_a)) or (not right and (target in names_b or left['file'].casefold() in names_b)):
             issues.append(dict(info, issue='unresolved_counterpart', side='both'))
             continue
         if not left or not right:
