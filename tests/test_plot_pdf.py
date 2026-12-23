@@ -332,7 +332,7 @@ class DriverTests(TestCase):
                 self.assertTrue(plot_picker.accept(22, 42, staged, result))
                 filename.assert_called_once_with(12, 22, expected)
                 self.assertTrue(any(call.args[1] == plot_picker.con.WM_COMMAND and
-                                    call.args[2] == ((0x0300 << 16) | 1001) and
+                                    call.args[2] == ((plot_picker._EN_CHANGE << 16) | 1001) and
                                     call.args[3] == 46 for call in send.call_args_list))
                 post.assert_called_once_with(12, plot_picker.con.WM_COMMAND, plot_picker.con.IDOK, 0)
 

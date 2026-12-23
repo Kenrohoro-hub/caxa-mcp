@@ -10,6 +10,9 @@ import win32gui as gui
 import win32process as process
 
 
+_EN_CHANGE = 0x0300
+
+
 def _text(edit):
     # GetWindowText on another process can return the *initial* filename even
     # after WM_SETTEXT. Read the edit itself and bound all cross-process calls.
@@ -141,7 +144,7 @@ def accept(pid: int, owner: int, staged: Path, result: Path) -> bool:
     if _safe_class(parent) == 'ComboBox':
         try:
             ctrl_id = gui.GetDlgCtrlID(edit) & 0xFFFF
-            wparam = (0x0300 << 16) | ctrl_id  # EN_CHANGE
+            wparam = (_EN_CHANGE << 16) | ctrl_id
             gui.SendMessageTimeout(parent, con.WM_COMMAND, wparam, edit,
                                    con.SMTO_ABORTIFHUNG, 1500)
         except (OSError, pywintypes.error):
