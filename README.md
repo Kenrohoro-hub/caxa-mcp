@@ -5,17 +5,44 @@
   <img src="https://img.shields.io/badge/Protocol-MCP%20Standard-8A2BE2?style=for-the-badge" alt="MCP" />
   <img src="https://img.shields.io/badge/CAD-CAXA%202027-blue?style=for-the-badge" alt="CAXA" />
   <img src="https://img.shields.io/badge/Standard-GB%2FT%2014665-green?style=for-the-badge" alt="GB Standard" />
-  <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="License" />
+  <img src="https://img.shields.io/badge/License-MITNC--1.0-yellow?style=for-the-badge" alt="License" />
 </p>
 
 <p align="center">
-  <b>全球首个面向国产工业 CAD 软件「数码大方 CAXA CAD 电子图板」的 Model Context Protocol (MCP) 服务端。</b><br>
-  赋予 Claude、Gemini、Cursor、ChatGPT 等大模型直接驱动 CAXA CAD 进行机械制图、参数化建模与工程图纸自动生成的能力。
+  <b>面向国产工业 CAD 软件「数码大方 CAXA CAD 电子图板」的 Model Context Protocol (MCP) 服务端。</b><br>
+  让 AI Agent 通过统一的 MCP 工具入口完成机械制图、参数化建模与工程图纸自动化处理。
 </p>
 
 ---
 
-> **当前源码与发布状态（2026-12-23）**：服务版本 `1.6.0.dev0`，共 `64` 个 MCP 工具，配套官方 CAXA 2027 CRX `1.4`。已完成标题栏/图框/明细表修改与清空、图号联动、原生二维结构读写、工程审图、齐套与用量统计、A3/A4 整图批量打印、按幅面分册/总册、PDF 回读、增量打印和缺页补打。真实 CAXA 验收使用“极限图形 + 自动填满”，原图始终不覆盖；新的 Windows x64 便携包见下方“Windows x64 便携包”。新增 `caxa_batch_convert_exb_version` 可按官方 CRX 版本批量另存 EXB。
+## 项目简介 / Overview
+
+**CAXA-MCP** 是一个 Windows 优先的 MCP 服务端，把离线 DXF/EXB 解析、CAXA CAD 2027 官方 CRX 控制、工程审查和 PDF 交付流程统一到一个 Agent 可调用的工具集里。它不是独立 CAD 软件，也不会伪造 EXB 版本或把改名扩展名当成格式转换。
+
+**CAXA-MCP** is a Windows-first Model Context Protocol server for CAXA CAD. It combines offline DXF/EXB inspection, official CAXA CAD 2027 CRX workflows, engineering checks, BOM/assembly analysis, and verified PDF delivery behind one Agent-facing interface. It is an automation bridge, not a standalone CAD editor.
+
+### 能做什么 / What it can do
+
+- **生成与修改图纸**：离线生成 DXF，绘制直线、圆、圆弧、多段线、文字、尺寸和参数化机械零件；在原生流程中创建、读取和另存 EXB。
+- **维护工程信息**：读取、填写或显式清空标题栏/图框字段，批量维护图纸名、图号（编号）和阶段标记；读取、修改、导出明细表/BOM，并按需增加、删除或重排明细行列。
+- **批量工程处理**：审查图纸集合、比较版本、分析装配用量与反查、识别标题栏模板、批量另存和发布经过核对的副本。
+- **输出与交付**：按 A0–A4 图幅批量打印 PDF，默认使用“极限图形 + 自动填满”，可按 A3/A4 等幅面分目录和合订，支持回读、缺页诊断与交付核验。
+- **版本转换**：通过官方 CRX 的 `saveAs(..., CRxDbExbVersion)` 批量转换受支持的 EXB 目标版本；不支持的版本会明确拒绝。
+- **可审计的安全流程**：默认面向可写副本工作，使用预览、修订号、磁盘读回和重开核验，避免把未确认的结果直接覆盖到原图。
+
+### 能力边界 / Capability boundary
+
+| 能力 | 只需 MCP 与 Python | 需要 CAXA CAD 2027 + 官方 CRX |
+| --- | --- | --- |
+| DXF 生成、读取、几何检查与部分修改 | ✅ | — |
+| EXB 离线定位、读圆、读文字、读部分标题栏/BOM 缓存 | ✅ | — |
+| 原生 EXB 打开、当前图页读取、标题栏/图框/BOM 写回 | — | ✅ |
+| EXB 版本转换、原生批量打印 PDF | — | ✅ |
+| PDF 回读、图纸对比、交付报告与 Excel 导出 | ✅ | 可选 |
+
+> 原生 EXB 写入不是直接修改二进制文件，而是由 CAXA 官方 CRX 在独立数据库/工作副本中执行并通过 MCP 读回核验。第一次接入时请先调用 `caxa_status`，确认 `plugin_connected=true`、`state=ready`。
+
+> **当前源码与发布状态（2026-12-24）**：服务版本 `1.6.0.dev0`，共 `64` 个 MCP 工具，配套官方 CAXA 2027 CRX `1.4`。已完成标题栏/图框/明细表修改与清空、图号联动、原生二维结构读写、工程审图、齐套与用量统计、A3/A4 整图批量打印、按幅面分册/总册、PDF 回读、增量打印和缺页补打。真实 CAXA 验收使用“极限图形 + 自动填满”，原图始终不覆盖；新的 Windows x64 便携包见下方“Windows x64 便携包”。新增 `caxa_batch_convert_exb_version` 可按官方 CRX 版本批量另存 EXB。
 
 ## 📸 效果展示 (Showcase)
 
@@ -564,7 +591,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 ## Windows x64 便携包
 
-**当前升级包**：`dist/CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-7d3ea43.zip`（服务 1.6.0.dev0、CRX 1.4、64 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
+**当前升级包**：[GitHub Release v1.6.0.dev0](https://github.com/phosugar/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-d99b8f3.zip`（服务 1.6.0.dev0、CRX 1.4、64 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
 
 完整解压到独立新目录，保留旧目录。运行新版 `run-app.cmd`，用输出替换原 `caxa` 启动项，保留本机自定义的图板路径并重连。保存手头图纸后，在 CAXA 2027 x64 模块管理器中卸载旧模块，加载新目录的 `crx/CaxaNativeControl.crx`。运行新版 `check-env.cmd`，核对服务版本、插件版本、`manifest_consistent=true` 和 `actions` 中的 `edit_bom_code`、`clear_fields`、`clear_bom`；不能只看工具总数。需要回退时恢复原启动项并重新加载旧目录的插件。
 
@@ -587,10 +614,10 @@ New-Item -ItemType Directory -Path dist -Force
 
 ## 安装一次 供多个 Agent 使用
 
-在 Windows 上运行，需要 Python 3.10+ 和项目依赖，客户端须支持本地 MCP stdio。离线工具不需要安装或启动 CAXA；打开图纸和截图需要 CAXA 及可操作的桌面窗口。下列固定版本安装命令不含本地开发版新增的 DXF 和 EXB 工具。
+在 Windows 上运行，需要 Python 3.10+ 和项目依赖，客户端须支持本地 MCP stdio。离线工具不需要安装或启动 CAXA；打开图纸和截图需要 CAXA 及可操作的桌面窗口。下列命令安装源码服务版本；需要官方 CRX 和内置 Python 的 Windows x64 便携版，请优先使用上面的 GitHub Release。
 
 ```powershell
-uv tool install 'git+https://github.com/phosugar/caxa-mcp.git@v0.3.0'
+uv tool install 'git+https://github.com/phosugar/caxa-mcp.git@v1.6.0.dev0'
 $CaxaMcp = Join-Path (uv tool dir --bin) 'caxa-mcp.exe'
 & $CaxaMcp --version
 & $CaxaMcp --check
@@ -785,7 +812,7 @@ python -m unittest discover -s tests -v
 
 ---
 
-## 📄 开源许可 (License)
+## 📄 许可证 (License)
 
-本项目采用 [MIT License](LICENSE) 开源许可证。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 发布。它保留 MIT 风格的使用、修改和再分发授权，但额外排除许可证中定义的 Anthropic/Claude 相关主体；这不是 OSI 标准 MIT License。
 Copyright (c) 2026 [phosugar](https://github.com/phosugar).
