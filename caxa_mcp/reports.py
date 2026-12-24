@@ -93,19 +93,19 @@ def _bom_report(table, stats):
     cols, ambiguous = sheets._columns(headers, rows)
     unresolved = {r['row']: r['texts'] for r in table.get('unresolved', [])}
     missing = set(stats['unresolved_quantity_rows'])
-    duplicate = set(stats['duplicate_serials'])
+    duplicate = set(stats['duplicate_serial_rows'])
     groups, details = {}, []
     for n, row in enumerate(rows, 1):
         part = _part(row, cols, ambiguous)
         issues = []
         if row is None:
             issues.append('单元格未定位：' + ' / '.join(unresolved.get(n, [])))
-        if part.get('serial') in duplicate:
+        if n in duplicate:
             issues.append('序号重复')
         if part['category'] == '待核对':
             issues.append('来源有歧义')
-        qty = None if n in missing else _number(part['quantity'])
-        if qty is None:
+        qty = None if n in missing or n in duplicate else _number(part['quantity'])
+        if qty is None and (n not in duplicate or n in missing):
             issues.append('数量未解析' if n in missing else '数量超出 Excel 精度')
         unit = part.get('unit') or '未标明'
         ids = []

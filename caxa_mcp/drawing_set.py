@@ -157,13 +157,13 @@ def _read_parts(sheet, drawing, parts):
             continue
         columns, ambiguous = sheets._columns(headers, rows)
         stats = sheets._statistics(headers, rows)
-        missing, duplicates = set(stats['unresolved_quantity_rows']), set(stats['duplicate_serials'])
+        missing, duplicates = set(stats['unresolved_quantity_rows']), set(stats['duplicate_serial_rows'])
         if ambiguous:
             drawing.setdefault('table_flags', []).append((index, 'ambiguous_columns'))
         for i, row in enumerate(rows, 1):
             part = reports._part(row, columns, ambiguous)
             flags = []
-            if part.get('serial') in duplicates:
+            if i in duplicates:
                 flags.append('duplicate_serial')
             if row is not None and i in missing:
                 flags.append('invalid_quantity')

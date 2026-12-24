@@ -85,7 +85,7 @@ bool file_ready(const std::wstring& path) {
     return ok;
 }
 
-std::atomic<HWND> owner{nullptr};
+std::atomic<HWND> owner{nullptr}, pickerChild{nullptr};
 struct Job {
     std::wstring path, pdf, paper;
     bool landscape = false;
@@ -163,6 +163,7 @@ struct Job {
             matches() && GetLastActivePopup(frame) == d && IsWindowEnabled(ok) && driver(d)) {
             submitted = true;
             step = picker;
+            pickerChild = child;
             owner = frame;
             SendMessageW(ok, BM_CLICK, 0, 0);
         } else {
@@ -234,6 +235,7 @@ struct Job {
         if (!IsWindowEnabled(frame) || !matches() || GetParent(child) != mdi ||
             !GetWindowThreadProcessId(child, &childProcess) || childProcess != GetCurrentProcessId()) return finish(false);
         owner = nullptr;
+        pickerChild = nullptr;
         if (changed && !restoring) {
             // Reopen the same copy's settings, never submit a second print.
             const auto command = print_command(frame);
@@ -272,9 +274,9 @@ std::string begin(HWND dispatcher, const std::wstring& path, const std::wstring&
     auto original = (HWND)SendMessageW(mdi, WM_MDIGETACTIVE, 0, 0);
     if (!command || !mdi || !original || !previous || !previous->fileName() || text(original).empty() || text(original).find(L'*') != std::wstring::npos ||
         !IsWindowVisible(frame) || !IsWindowEnabled(frame) || GetLastActivePopup(frame) != frame || current)
-        throw QueryError{"print_host_not_ready"};
+        return "\"state\":\"failed\",\"reason\":\"print_host_not_ready\",\"submitted\":false";
     if (GetFileAttributesW(pdf.c_str()) != INVALID_FILE_ATTRIBUTES || GetLastError() != ERROR_FILE_NOT_FOUND)
-        throw QueryError{"pdf_destination_unavailable"};
+        return "\"state\":\"failed\",\"reason\":\"pdf_destination_unavailable\",\"submitted\":false";
     std::unique_ptr<Job> job(new Job);
     job->previousPath = previous->fileName(); job->previousCaption = text(original);
     job->frame = frame; job->mdi = mdi; job->previous = previous; job->original = original;

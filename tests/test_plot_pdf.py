@@ -29,7 +29,7 @@ class BatchPlotTests(TestCase):
             (self.src / name).write_bytes(content)
         self.printed = []
 
-        def sheet(data, *, design):
+        def sheet(data, *, design, retain_plot=False):
             if design == 'inspect_paper_copy':
                 return paper(data), None
             self.assertEqual(design, 'plot_pdf_copy')
@@ -51,6 +51,42 @@ class BatchPlotTests(TestCase):
 
     def call(self, key=None, **args):
         return plot.caxa_batch_print_pdf(str(self.src), preview_id=key, **args)
+
+    def test_delayed_ordinary_receipt_is_reused_without_new_print(self):
+        data = b'3v'
+        key = uuid4().hex
+        with patch.object(native.win32api, 'GetTempPath', return_value=str(self.parent)):
+            src, result = native._print_paths(key)
+            result.parent.mkdir(parents=True)
+            src.write_bytes(data)
+            result.write_bytes(b'original-pdf')
+            marker = native._print_marker(data)
+            marker.write_bytes(native._print_marker_payload(123, key, False))
+            receipt = dict(paper(data), pid=123, request_id=key, document_path=str(src), pdf_path=str(result),
+                           driver='EXB To PDF.drv', restored=True, output_mode='extents', mapping='fit')
+            with patch.object(native, 'caxa_native_status', return_value=receipt):
+                preview = self.call()
+                self.assertEqual(preview['state'], 'preview')
+                report = self.call(preview['preview_id'])
+            self.assertTrue(report['published'])
+            self.assertEqual(set(self.printed), {b'3h', b'4h'})
+            self.assertIn(b'original-pdf', [Path(p).read_bytes() for p in report['published_files']])
+            self.assertFalse(marker.exists())
+
+    def test_print_marker_blocks_unknown_after_host_restart_for_both_paths(self):
+        data, key = b'3v', uuid4().hex
+        with patch.object(native.win32api, 'GetTempPath', return_value=str(self.parent)):
+            marker = native._print_marker(data)
+            marker.write_bytes(native._print_marker_payload(123, key, True))
+            unknown = dict(state='unknown_request', pid=456, request_id=key)
+            with patch.object(native, 'caxa_native_status', return_value=unknown):
+                self.assertEqual(self.call()['state'], 'receipt_required')
+                self.assertFalse(native.pending_print(data)['recoverable'])
+            with patch.object(native, 'caxa_native_status', return_value=dict(unknown, state='failed', pid=123,
+                                                                                 submitted=False)):
+                self.assertIsNone(native.pending_print(data))
+            self.assertFalse(marker.exists())
+            self.assertEqual(self.printed, [])
 
     def test_preview_and_group_both_orientations_together(self):
         options = dict(book_name='总图.pdf')
@@ -177,7 +213,7 @@ class BatchPlotTests(TestCase):
     def test_unknown_outcome_is_not_resent_or_published(self):
         key = self.call()['preview_id']
         real = self.sheet.side_effect
-        def uncertain(data, *, design):
+        def uncertain(data, *, design, retain_plot=False):
             if design == 'plot_pdf_copy' and self.printed:
                 self.printed.append(data)
                 return {'state': 'outcome_unknown', 'request_id': 'pending'}, None
@@ -251,6 +287,42 @@ class DriverTests(TestCase):
             self.assertFalse(plot_picker.accept(3, 42, Path('owned.exb'), Path('result.pdf')))
             filename.assert_not_called()
             post.assert_not_called()
+
+    def test_pulse_requires_crx_child_and_caxa_owner_chain(self):
+        with TemporaryDirectory() as temp:
+            work = Path(temp).resolve()
+            staged, result = work / 'plot-test.exb', work / 'saved' / 'result.pdf'
+            result.parent.mkdir()
+            state = [staged.with_suffix('.pdf').name]
+            with (patch.object(plot_picker.ctypes.windll.user32, 'GetLastActivePopup', return_value=12),
+                  patch.object(plot_picker.gui, 'IsWindow', return_value=True),
+                  patch.object(plot_picker.gui, 'IsWindowVisible', return_value=True),
+                  patch.object(plot_picker.gui, 'IsWindowEnabled', side_effect=lambda x: x == 12),
+                  patch.object(plot_picker.gui, 'IsChild', return_value=True),
+                  patch.object(plot_picker.gui, 'GetWindow', return_value=42) as owner,
+                  patch.object(plot_picker.gui, 'GetParent', return_value=43),
+                  patch.object(plot_picker, '_active_mdi_child', return_value=(43,44)),
+                  patch.object(plot_picker, '_is_pulse', return_value=True) as identity,
+                  patch.object(plot_picker, '_filename', return_value=14),
+                  patch.object(plot_picker, '_safe_class', return_value=''),
+                  patch.object(plot_picker, '_text', side_effect=lambda _: state[0]),
+                  patch.object(plot_picker.process, 'GetWindowThreadProcessId', side_effect=lambda h: (1, 3 if h != 12 else 9)),
+                  patch.object(plot_picker.gui, 'SendMessageTimeout', side_effect=lambda *a: state.__setitem__(0, a[3])),
+                  patch.object(plot_picker.gui, 'PostMessage') as post):
+                self.assertFalse(plot_picker.accept(3, 42, staged, result))
+                self.assertFalse(plot_picker.accept(3, 42, staged, result, expected_child=999))
+                owner.return_value = 0
+                self.assertFalse(plot_picker.accept(3, 42, staged, result, expected_child=44))
+                owner.return_value = 42
+                identity.return_value = False
+                self.assertFalse(plot_picker.accept(3, 42, staged, result, expected_child=44))
+                identity.return_value = True
+                state[0] += '.exe'
+                self.assertFalse(plot_picker.accept(3, 42, staged, result, expected_child=44))
+                state[0] = staged.with_suffix('.pdf').name
+                post.assert_not_called()
+                self.assertTrue(plot_picker.accept(3, 42, staged, result, expected_child=44))
+                post.assert_called_once()
 
     def test_picker_matches_mdi_path_when_frame_caption_is_elided(self):
         staged = Path(r'C:\very\long\temporary\plot-abc.exb')
@@ -326,7 +398,7 @@ class DriverTests(TestCase):
                   patch.object(plot_picker.gui, 'GetDlgCtrlID', return_value=1001),
                   patch.object(plot_picker.gui, 'IsChild', return_value=True),
                   patch.object(plot_picker, '_filename', return_value=46) as filename,
-                  patch.object(plot_picker, '_text', side_effect=[expected, str(result)]),
+                  patch.object(plot_picker, '_text', side_effect=[staged.stem, str(result), str(result)]),
                   patch.object(plot_picker.gui, 'SendMessageTimeout', return_value=1) as send,
                   patch.object(plot_picker.gui, 'PostMessage') as post):
                 self.assertTrue(plot_picker.accept(22, 42, staged, result))
@@ -396,7 +468,7 @@ class ReceiptTests(TestCase):
             result,_=native.sheet_copy(b'sample',design='plot_pdf_copy')
             self.assertEqual(result['required'],'plot_original_guard')
             submit.assert_not_called()
-            ready['capabilities'].append('plot_original_guard')
+            ready['capabilities'].extend(('plot_original_guard','plot_recovery_v2'))
             result,_=native.sheet_copy(b'sample',design='plot_pdf_copy')
             retry,_=native.sheet_copy(b'sample',design='plot_pdf_copy')
             self.assertEqual(retry['state'],'receipt_required')
@@ -404,7 +476,7 @@ class ReceiptTests(TestCase):
             submit.assert_called_once()
 
     def test_native_material_survives_until_checkpoint(self):
-        ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy','plot_original_guard'])
+        ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy','plot_original_guard','plot_recovery_v2'])
         def completed(host,key,*a,**kw):
             folder=Path(tmp).resolve()/('caxa-sheet-'+key)
             pdf=folder/'saved'/'result.pdf';pdf.parent.mkdir();pdf.write_bytes(b'plot')

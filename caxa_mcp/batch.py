@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from typing import Any, Literal
 
@@ -103,7 +104,36 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
     if os.name != 'nt':
         raise ValueError('Batch publication requires Windows non-replacing directory rename.')
     stage = Path(tempfile.mkdtemp(prefix='.caxa-batch-', dir=output.parent))
+    directories = {stage: stage.lstat()}
     created = {}
+
+    def owned_directory(path):
+        return path.resolve(strict=True) == path and os.path.samestat(directories[path], path.lstat())
+
+    def stage_path(name):
+        relative = Path(name)
+        if relative.anchor or not relative.parts or '..' in relative.parts:
+            raise ValueError(f'Invalid relative output path: {name!r}')
+        parent = stage
+        for part in relative.parts:
+            _validate_name(part)
+        for part in relative.parts[:-1]:
+            if not owned_directory(parent):
+                raise ValueError('Redirected staging directory.')
+            parent = parent / part
+            if parent not in directories:
+                parent.mkdir()
+                directories[parent] = parent.lstat()
+        if not owned_directory(parent):
+            raise ValueError('Redirected staging directory.')
+        return parent / relative.name
+
+    def same_regular_file(path):
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT and
+                os.path.samestat(created[path], info))
+
     failure = {'state': 'batch_failed', 'published': False}
     try:
         for row in rows:
@@ -121,9 +151,7 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
                 row.update(reopened_by_crx=True, request_id=receipt.get('request_id'))
                 if receipt.get('links_verified'):
                     row['links_verified'] = True
-            if stage.resolve(strict=True) != stage:
-                raise ValueError('Redirected staging directory.')
-            target = stage / row['output_name']
+            target = stage_path(row['output_name'])
             with target.open('xb') as stream:
                 created[target] = os.fstat(stream.fileno())
                 stream.write(data)
@@ -135,9 +163,7 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
             _validate_name(name)
             if not manifest and Path(name).suffix.lower() not in ('.pdf', '.dxf', '.xlsx'):
                 raise ValueError('Unsupported delivery attachment.')
-            if stage.resolve(strict=True) != stage:
-                raise ValueError('Redirected staging directory.')
-            target = stage / name
+            target = stage_path(name)
             with target.open('xb') as stream:
                 created[target] = os.fstat(stream.fileno())
                 stream.write(content)
@@ -145,7 +171,7 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
 
         if finalize is not None:
             # Verify the entire staged set before making any files visible to the caller.
-            if stage.resolve(strict=True) != stage:
+            if not owned_directory(stage):
                 raise ValueError('Redirected staging directory.')
             problem = finalize(stage, attach)
             if problem:
@@ -157,16 +183,21 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
             attach('changes.json', json.dumps({**report, 'drawings': rows}, ensure_ascii=False, indent=2).encode(),
                    manifest=True)
         unchanged()
-        if stage.resolve(strict=True) != stage or set(stage.iterdir()) != created.keys():
-            raise ValueError('Unexpected staging directory contents.')
+        expected = {directory: set() for directory in directories}
+        for path in [*directories, *created]:
+            if path != stage:
+                expected[path.parent].add(path)
+        for directory, entries in expected.items():
+            if not owned_directory(directory) or set(directory.iterdir()) != entries:
+                raise ValueError('Unexpected staging directory contents.')
         for row in rows:
             target = stage / row['output_name']
-            if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
+            if (not same_regular_file(target)
                     or exb._revision(exb._read_bytes(target)) != row['output_revision']):
                 raise ValueError(f'Staged copy changed: {target.name}')
         for name, (size, revision) in extra.items():
             target = stage / name
-            if (not os.path.samestat(created[target], target.lstat()) or target.stat().st_nlink != 1
+            if (not same_regular_file(target)
                     or target.stat().st_size != size or exb._revision(target.read_bytes()) != revision):
                 raise ValueError(f'Staged attachment changed: {name}')
         stage.rename(output)
@@ -179,12 +210,14 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
         # Do not recursively delete unexpected files, or follow a replaced folder.
         if stage is not None:
             try:
-                if stage.resolve(strict=True) != stage:
-                    raise OSError('Redirected staging directory')
-                for path, original in created.items():
-                    if path.exists() and os.path.samestat(original, path.lstat()):
+                for directory in directories:
+                    if not owned_directory(directory):
+                        raise OSError('Redirected staging directory')
+                for path in created:
+                    if path.exists() and same_regular_file(path):
                         path.unlink()
-                stage.rmdir()
+                for directory in reversed(directories):
+                    directory.rmdir()
             except OSError:
                 failure['staging_cleanup_pending'] = str(stage)
 

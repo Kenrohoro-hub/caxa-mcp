@@ -62,6 +62,19 @@ class EngineeringTests(TestCase):
         self.assertEqual(len(result['audit']['repairs']),1)
         self.assertFalse(out.exists())
 
+    def test_partial_notes_apply_each_rules_severity_independently(self):
+        rules = [{'name': level, 'files': 'C.exb', 'severity': level, 'notes': ['已出现']}
+                 for level in ('warning', 'error')]
+        for ordered in (rules, rules[::-1]):
+            self.rules.write_text(json.dumps({'rules': ordered}), encoding='utf8')
+            with patch.object(engineering.requirements, '_extract', return_value=(
+                [{'kind': 'inline', 'text': '已出现'}], {'reader_complete': False, 'transforms_complete': True}
+            )) as extract:
+                result = engineering.caxa_audit_project(str(self.src), str(self.rules))
+            extract.assert_called_once()
+            findings = result['findings']['items']
+            self.assertEqual({i['severity'] for i in findings if i['issue'] == 'notes_partial'}, {'warning', 'error'})
+
     def test_conflicting_rules_and_missing_template(self):
         for rules in ([{'name':'a','title':{'材料':'1'}},{'name':'b','title':{'材料':'2'}}],
                       [{'name':'a','titlee':{'图号':'xxx'}}]):

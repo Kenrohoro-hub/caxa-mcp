@@ -103,7 +103,7 @@ def _selection(root, recursive, files):
     return {name: paths[name][0] for name in (files or paths)}
 
 
-def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by_paper):
+def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by_paper, *, checkpointed=False):
     if paper_sizes is not None and (not paper_sizes or len(set(paper_sizes)) != len(paper_sizes)
                                     or set(paper_sizes) - {size[0] for size in _PAPERS.values()}):
         raise ValueError('请选择不重复的标准图幅 A0–A4，或省略 paper_sizes 以打印全部。')
@@ -121,14 +121,25 @@ def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by
         targets.add(target)
         return str(target)
 
-    # Before the first CRX inventory call, check the whole selection for an unresolved ordinary plot.
-    for name,path in selected.items():
-        pending=native.pending_print(exb._read_bytes(path))
-        if pending:
-            return dict(pending,file=name),None
+    recoveries = {}
+    if not checkpointed:
+        # Check the whole selection before issuing any new CRX reads.
+        for name, path in selected.items():
+            data = exb._read_bytes(path)
+            pending = native.pending_print(data)
+            if pending and not pending['recoverable']:
+                return dict(pending, file=name), None
+            if pending:
+                native.read_plot_result(pending['receipt'], data)
+                recoveries[name] = (exb._revision(data), pending['receipt'])
     for name, path in selected.items():
         data = exb._read_bytes(path)
-        receipt, _ = native.sheet_copy(data, design='inspect_paper_copy')
+        if name in recoveries:
+            revision, receipt = recoveries[name]
+            if exb._revision(data) != revision:
+                raise ValueError('恢复原打印回执期间图纸发生变化。')
+        else:
+            receipt, _ = native.sheet_copy(data, design='inspect_paper_copy')
         if receipt['state'] != 'sheet_read':
             return {'state': 'batch_blocked', 'file': name, 'receipt': receipt, 'published': False}, None
         try:
@@ -164,9 +175,18 @@ def _plan(root, output, recursive, files, group, book_name, paper_sizes, book_by
     return plan, selected
 
 
-def _stage_page(data, row, path, *, request_key='request_id', before_plot=None):
-    opts = {'before_plot':before_plot} if before_plot else {}
-    receipt, pdf = native.sheet_copy(data, design='plot_pdf_copy', **opts)
+def _stage_page(data, row, path, *, request_key='request_id', before_plot=None, retained=None):
+    opts = {'before_plot': before_plot} if before_plot else {}
+    pending = native.pending_print(data) if retained is not None else None
+    if pending and pending['recoverable']:
+        receipt = dict(pending['receipt'], retained_plot=True)
+        pdf = native.read_plot_result(receipt, data)
+    elif pending:
+        receipt, pdf = pending, None
+    else:
+        if retained is not None:
+            opts['retain_plot'] = True
+        receipt, pdf = native.sheet_copy(data, design='plot_pdf_copy', **opts)
     if receipt['state'] != 'sheet_read' or not pdf:
         return dict(state='batch_failed', phase='print', file=row['file'], receipt=receipt)
     if any(row[key] != value for key, value in _paper(receipt).items()):
@@ -175,18 +195,20 @@ def _stage_page(data, row, path, *, request_key='request_id', before_plot=None):
     row['pdf_revision'] = exb._revision(pdf)
     with path.open('xb') as stream:
         stream.write(pdf)
+    if retained is not None and receipt.get('retained_plot'):
+        retained[receipt['request_id']] = (row['file'], path)
 
 
 def _print(plan, selected, unchanged, python):
     rows, books = plan['drawings'], plan['books']
-    published, staged = [], []
+    published, staged, retained = [], [], {}
     with TemporaryDirectory(prefix='caxa-plots-') as temp:
         folder = Path(temp).resolve(strict=True)
         for i, row in enumerate(rows):
             name = row['file']
             data = batch._read_unchanged(selected[name], row['source_revision'])
             path = folder / f'{i}.pdf'
-            failure = _stage_page(data, row, path)
+            failure = _stage_page(data, row, path, retained=retained)
             if failure:
                 return {**plan, **failure}
             staged.append((path, Path(row['output_path']), row['pdf_revision']))
@@ -215,7 +237,15 @@ def _print(plan, selected, unchanged, python):
             except (OSError, ValueError) as exc:
                 return {**plan, 'state': 'partial_publication' if published else 'batch_failed', 'phase': 'publish',
                         'published': bool(published), 'published_files': published, 'target': str(target), 'error': str(exc)}
+        pending_cleanup = []
+        for key, (name, path) in retained.items():
+            row = next(item for item in rows if item['file'] == name)
+            try:
+                native.release_plot_result(key, batch._read_unchanged(selected[name], row['source_revision']), path.read_bytes())
+            except (OSError, ValueError):
+                pending_cleanup.append(key)
     return {**plan, 'state': 'batch_verified', 'published': True, 'published_files': published,
+            'pending_cleanup_request_ids': pending_cleanup,
             'verification': 'native_driver_page_size_orientation_nonblank_and_book_render_match'}
 
 
@@ -224,13 +254,13 @@ def caxa_batch_print_pdf(folder_path: str, output_folder: str | None = None, rec
                          book_name: str | None = None, preview_id: str | None = None,
                          paper_sizes: list[Literal['A0', 'A1', 'A2', 'A3', 'A4']] | None = None,
                          book_by_paper: StrictBool = False) -> dict:
-    """Preview full EXB plots, then repeat identical arguments with preview_id to print via CAXA 2027 CN + CRX 1.4.
+    """Preview full EXB plots, then repeat identical arguments with preview_id to print via CAXA 2027 CN + CRX 1.5.
 
     单页标准 A0–A4，自动横竖版，极限图形、自动填满，保留图板线宽颜色。默认源目录/PDF/A3、PDF/A4，
     output_folder 可指定绝对根目录；group_by_paper=false 平放。files 是按顺序的相对路径，子目录需 recursive。
     paper_sizes 可筛选如 ["A3","A4"]，book_by_paper=true 按幅面各合订一本，book_name 另存总册（文件名.pdf）。
     books.pages 从 1 起对应筛选后的 drawings 顺序。只印已保存副本，不覆盖。图板需空闲，期间勿操作。
-    先核对路径、图幅、文件列表再确认。结果不明时只查原回执，不要自动重发。
+    先核对路径、图幅、文件列表再确认。结果不明时只查原回执，不要自动重发；原打印已结束时可复用核验过的 PDF。
     """
     root = _folder(Path(folder_path).expanduser())
     output = _folder(root / 'PDF' if output_folder is None else Path(output_folder).expanduser())

@@ -134,12 +134,59 @@ void transform_profile(CRxDbDatabase& db, std::wistringstream& input) {
     if (!ids.empty()) throw QueryError{"profile_index_missing"};
 }
 
+// Read the title definition, not a file hash or the current attribute values.
+void title_layout(std::ostringstream& out, CRxDbDatabase& db) {
+    out << ",\"title_layout\":";
+    const auto id = GetCrxDbTitleBlk(&db);
+    if (id.isNull()) { out << "null"; return; }
+    const auto item = object<CRxDbObject>(id, "open_title_object");
+    const auto ref = CRxDbBlockReference::cast(item.get());
+    const auto definition = ref ? object<CRxDbBlockTableRecord>(ref->blockTableRecord(), "open_title_definition") : nullptr;
+    const auto block = ref ? definition.get() : CRxDbBlockTableRecord::cast(item.get());
+    if (!block) { out << "null"; return; }
+    out << '{';
+    if (ref) {
+        out << "\"position\":"; point_json(out, ref->position());
+        out << ",\"rotation\":" << ref->rotation() << ',';
+    }
+    out << "\"geometry\":[";
+    CRxDbBlockTableRecordIterator* raw = nullptr;
+    check(block->newIterator(raw, true, true), "title_iterator");
+    if (!raw) throw QueryError{"missing_title_iterator"};
+    std::unique_ptr<CRxDbBlockTableRecordIterator> it(raw);
+    int n=0, supported=0;
+    for (; !it->done(); it->step()) {
+        if (++n > 2048) throw QueryError{"title_geometry_limit"};
+        CRxDbEntity* entity = nullptr;
+        check(it->getEntity(entity,CRxDb::kForRead),"read_title_geometry");
+        const std::unique_ptr<CRxDbEntity, Close> hold(entity);
+        if (!entity) throw QueryError{"missing_title_entity"};
+        const auto line=CRxDbLine::cast(entity);
+        const auto text=CRxDbText::cast(entity);
+        if (!line && !text) continue;
+        if (supported++) out << ',';
+        if (line) {
+            out << "[\"line\","; point_json(out,line->startPoint()); out << ','; point_json(out,line->endPoint());
+        } else {
+            const auto att = CRxDbAttributeDefinition::cast(entity);
+            out << (att ? "[\"attribute\"," : "[\"text\",");
+            point_json(out,text->position()); out << ','; point_json(out,text->alignmentPoint());
+            out << ',' << text->height() << ',' << text->widthFactor() << ',' << text->rotation()
+                << ',' << (att ? "null" : quote(text->textString()));
+        }
+        out << ',' << entity->colorIndex() << ',' << entity->lineWeight() << ']';
+        check_size(out);
+    }
+    out << "]}";
+}
+
 std::string extra_snapshot(CRxDbDatabase& db,const std::string& op,const std::string& data) {
     std::ostringstream out;
     out.imbue(std::locale::classic()); out<<std::setprecision(17)<<data;
     if (op=="inspect_text_copy" || op=="edit_text_copy") direct_texts(db,&out,nullptr);
+    else if (op=="inspect_title_copy" || op=="replace_title_copy") title_layout(out,db);
     else if (op=="transform_copy") {
-        out << ",\"drawn\":["; drawing_rows(db,0,&out); out << ']';
+        out << ",\"drawn\":["; drawing_rows(db,0,&out,true); out << ']';
     }
     check_size(out); return out.str();
 }

@@ -184,13 +184,14 @@ def audit(scan,policy,source,scope=None):
                     try:
                         records,summary=requirements._extract(batch._read_unchanged(path,d['revision']),sheet['space_name'])
                         notes=[r['text'] for r in records if r['kind'] not in ('ordinary','heading')]
-                        if not summary['reader_complete'] or not summary['transforms_complete']:
-                            add('notes_partial',detail='离线技术要求未完整解析')
+                        notes_complete = summary['reader_complete'] and summary['transforms_complete']
                     except (ValueError,OSError,exb._reader().ExbError):
                         notes=False
                 if notes is False:
                     add('notes_unreadable')
                 else:
+                    if not notes_complete:
+                        add('notes_partial',detail='离线技术要求未完整解析')
                     for text in rule.notes:
                         if not any(text in n for n in notes):
                             add('note_not_found',expected=text,detail='仅查询离线可见的技术要求候选文字')

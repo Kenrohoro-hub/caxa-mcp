@@ -59,6 +59,27 @@ class PlotSetTests(TestCase):
         with self.assertRaises(ValueError):
             self.run_job('四','二')
 
+    def test_rechecks_folder_scope_after_print_but_respects_explicit_selection(self):
+        for explicit in (False, True):
+            extra = self.src / ('extra-yes.exb' if explicit else 'extra-no.exb')
+            args = dict(folder_path=str(self.src), output_folder=str(self.root / f'out-{explicit}'))
+            if explicit:
+                args['files'] = ['X-1.exb', 'X-2.exb', 'X-10.exb']
+            preview = plot_set.caxa_publish_plot_set(**args)
+            verify = plot_pdf._verify
+
+            def add_drawing(*values):
+                extra.write_bytes(b'new')
+                return verify(*values)
+
+            with patch.object(plot_pdf, '_verify', side_effect=add_drawing):
+                if explicit:
+                    self.assertTrue(plot_set.caxa_publish_plot_set(**args, preview_id=preview['preview_id'])['published'])
+                else:
+                    with self.assertRaisesRegex(ValueError, '图纸或上次清单'):
+                        plot_set.caxa_publish_plot_set(**args, preview_id=preview['preview_id'])
+                    self.assertFalse(Path(args['output_folder']).exists())
+
     def test_known_failure_can_resume(self):
         self.fail='failed'
         result=self.run_job()

@@ -234,6 +234,10 @@ def _columns(headers, rows=None):
             [k for k, v in matches.items() if len(v) > 1])
 
 
+def _display_serial(raw):
+    return (raw or '').strip().removeprefix('$').strip()
+
+
 def _statistics(headers, rows):
     columns, ambiguous = _columns(headers, rows)
     qty, serial, material, unit = (columns.get(k) for k in ('quantity', 'serial', 'material', 'unit'))
@@ -241,13 +245,18 @@ def _statistics(headers, rows):
     mixed_units = len(units) > 1
     comparable = not mixed_units and 'unit' not in ambiguous
     total = Decimal(0)
-    by_material, missing, numbers = Counter(), [], Counter()
+    by_material, missing, excluded = Counter(), [], []
+    numbers = Counter(_display_serial(row[serial]) for row in rows if row is not None and serial is not None)
+    duplicates = {key for key, count in numbers.items() if key and count > 1}
     for n, row in enumerate(rows, 1):
-        if row is not None and serial is not None and row[serial]:
-            numbers[row[serial].strip()] += 1
+        duplicate = row is not None and serial is not None and _display_serial(row[serial]) in duplicates
+        if duplicate:
+            excluded.append(n)
         value = (row[qty] or '').strip() if row is not None and qty is not None else ''
         if not re.fullmatch(r'[0-9]{1,15}(?:\.[0-9]{1,8})?', value):
             missing.append(n)
+            continue
+        if duplicate:
             continue
         quantity = Decimal(value)
         total += quantity
@@ -256,10 +265,10 @@ def _statistics(headers, rows):
     return {'column_roles': {role: headers[i] for role, i in columns.items()},
             'row_count': len(rows), 'quantity_column': qty, 'unresolved_quantity_rows': missing,
             'units': sorted(units), 'mixed_units': mixed_units, 'ambiguous_columns': ambiguous,
-            'quantity_total': str(total) if rows and not missing and comparable else None,
-            'known_quantity_subtotal': str(total) if len(rows) > len(missing) and comparable else None,
+            'quantity_total': str(total) if rows and not missing and not excluded and comparable else None,
+            'known_quantity_subtotal': str(total) if len(rows) > len(set(missing) | set(excluded)) and comparable else None,
             'known_quantity_by_material': {} if not comparable else {m: str(q) for m, q in by_material.items()},
-            'duplicate_serials': [s for s, count in numbers.items() if s and count > 1]}
+            'duplicate_serials': [key for key in numbers if key in duplicates], 'duplicate_serial_rows': excluded}
 
 
 def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source = 'offline',
@@ -432,7 +441,7 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False, allow_
     weight_inputs = {}
     # The native table often prefixes serials with $. Require the exact raw value, but
     # do not treat two visually identical numbers as distinct targets.
-    serials = Counter((r[key] or '').strip().removeprefix('$').strip() for r in rows)
+    serials = Counter(_display_serial(r[key]) for r in rows)
     changes, lines, seen = [], [], set()
     for edit in edits:
         clearing = isinstance(edit, dict) and edit.get('clear') is True
@@ -446,7 +455,7 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False, allow_
                for v in (headers[key], serial, header, old, new)) or (not clearing and not new.strip()):
             raise ValueError('Use exact single-line strings and a nonempty new value.')
         row = rows[n - 1]
-        visible = serial.strip().removeprefix('$').strip()
+        visible = _display_serial(serial)
         if not visible or serial != row[key] or serials[visible] != 1:
             raise ValueError(f'Wrong or ambiguous native serial at row {n}.')
         if header not in allowed:

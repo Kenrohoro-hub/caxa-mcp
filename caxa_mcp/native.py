@@ -133,7 +133,7 @@ def _submit(host: dict, key: str, op: str, path: Path | None = None, *, fields: 
             folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
             try:
                 accepted = plot_picker.accept(pid, receipt['pdf_owner'], folder / f'plot-{key}.exb',
-                                              folder / 'saved' / 'result.pdf')
+                                              folder / 'saved' / 'result.pdf', expected_child=receipt.get('pdf_child'))
             except (pywintypes.error, OSError, ValueError) as exc:
                 return {'state': 'outcome_unknown', 'reason': 'pdf_picker_unverified', 'detail': str(exc)[:240],
                         'request_id': key, 'pid': pid}
@@ -213,19 +213,21 @@ def _print_marker(data):
     return Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-print-' + exb_workflow._revision(data) + '.pending')
 
 
-def _print_marker_payload(pid, key):
-    return f'{int(pid)}:{key}'.encode('ascii')
+def _print_marker_payload(pid, key, checkpointed):
+    return f'{int(pid)}:{key}:{int(checkpointed)}'.encode('ascii')
 
 
 def _read_print_marker(marker):
     raw = marker.read_bytes()
     if len(raw) == 32:
-        return None, _key(raw.decode('ascii'))
+        return None, _key(raw.decode('ascii')), False
     try:
-        pid, key = raw.decode('ascii').split(':', 1)
+        pid, key, *mode = raw.decode('ascii').split(':')
+        if mode not in ([], ['0'], ['1']):
+            raise ValueError
         if not pid.isdigit() or not 1 <= int(pid) <= 0xFFFFFFFF or len(key) != 32:
             raise ValueError
-        return int(pid), _key(key)
+        return int(pid), _key(key), mode == ['1']
     except (UnicodeError, ValueError):
         raise ValueError('打印回执标记异常，已停止。')
 
@@ -235,7 +237,7 @@ def _remove_print_marker(data, key):
     try:
         if marker.resolve(strict=True) != marker or marker.stat().st_nlink != 1:
             raise ValueError('打印回执标记异常，已停止。')
-        _, actual = _read_print_marker(marker)
+        _, actual, _ = _read_print_marker(marker)
         if actual != key:
             raise ValueError('打印回执标记与原请求不符，已停止。')
         marker.unlink()
@@ -243,51 +245,92 @@ def _remove_print_marker(data, key):
         return
 
 
-def _discard_abandoned_plot(data, marker, key, marker_pid, current_pid):
-    if marker_pid is not None and marker_pid == current_pid:
-        return False
+def _print_paths(key):
+    key = _key(key)
     folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
-    source = folder / f'plot-{key}.exb'
-    saved = folder / 'saved'
-    result = saved / 'result.pdf'
-    if result.exists():
-        return False
-    try:
-        if folder.exists():
-            if (folder.resolve(strict=True) != folder or saved.resolve(strict=True) != saved or
-                    set(folder.iterdir()) != {source, saved} or set(saved.iterdir()) or
-                    source.stat().st_nlink != 1):
-                return False
-            source.unlink()
-            saved.rmdir()
-            folder.rmdir()
-        _remove_print_marker(data, key)
-        return True
-    except (FileNotFoundError, OSError, ValueError):
-        return False
+    return folder / f'plot-{key}.exb', folder / 'saved' / 'result.pdf'
+
+
+def _plot_file(path, limit=128 * 1024 * 1024):
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError('Unexpected plot scratch path.')
+    stat = path.stat()
+    if stat.st_nlink != 1 or not 0 < stat.st_size <= limit:
+        raise ValueError('Unexpected plot scratch file.')
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) != stat.st_size:
+        raise ValueError('Plot scratch file changed.')
+    return data
+
+
+def read_plot_result(receipt, original):
+    src, result = _print_paths(receipt['request_id'])
+    if (receipt.get('state') != 'sheet_read' or not _same_path(receipt.get('document_path'), src)
+            or not _same_path(receipt.get('pdf_path'), result) or receipt.get('driver') != 'EXB To PDF.drv'
+            or receipt.get('restored') is not True or receipt.get('output_mode') != 'extents'
+            or receipt.get('mapping') != 'fit' or _plot_file(src) != original):
+        raise ValueError('原回执与图纸或打印输出不符，不重发。')
+    return _plot_file(result)
+
+
+def release_plot_result(key, original, pdf):
+    src, result = _print_paths(key)
+    folder, saved = src.parent, result.parent
+    if folder.exists():
+        if (folder.resolve(strict=True) != folder or set(folder.iterdir()) != {src, saved}
+                or saved.resolve(strict=True) != saved or set(saved.iterdir()) != {result}
+                or _plot_file(src) != original or _plot_file(result) != pdf):
+            raise ValueError('原生暂存材料发生变化或出现未知文件，保留现场。')
+        result.unlink()
+        src.unlink()
+        saved.rmdir()
+        folder.rmdir()
+    if _print_marker(original).exists():
+        _remove_print_marker(original, key)
+
+
+def plot_not_submitted(receipt):
+    return (receipt.get('state') in ('bad_request', 'not_started') or
+            receipt.get('state') == 'failed' and receipt.get('submitted') is False)
 
 
 def pending_print(data):
-    """Ordinary plots have no set journal. An unconfirmed request locks just its original bytes."""
+    """A missing receipt or changed host cannot prove that printing did not start."""
     marker = _print_marker(data)
     try:
         if marker.resolve(strict=True) != marker or marker.stat().st_nlink != 1:
             raise ValueError('打印回执标记异常，已停止。')
-        marker_pid, key = _read_print_marker(marker)
+        marker_pid, key, checkpointed = _read_print_marker(marker)
     except FileNotFoundError:
         return None
     receipt = caxa_native_status(key)
-    current = caxa_native_status()
-    if (receipt.get('state') == 'unknown_request' and current.get('state') == 'ready' and
-            _discard_abandoned_plot(data, marker, key, marker_pid, current.get('pid'))):
-        return None
-    return dict(state='receipt_required',request_id=key,receipt=receipt,
-                marker=str(marker),published=False,next_action='query_original_receipt_only')
+    matches = (receipt.get('request_id') == key and
+               (marker_pid is None or receipt.get('pid') == marker_pid))
+    if matches and plot_not_submitted(receipt):
+        src, result = _print_paths(key)
+        if not src.parent.exists():
+            _remove_print_marker(data, key)
+            return None
+        allowed = {src, result.parent}
+        if (src.parent.resolve(strict=True) == src.parent and set(src.parent.iterdir()) <= allowed
+                and (not src.exists() or _plot_file(src) == data)
+                and (not result.parent.exists() or result.parent.resolve(strict=True) == result.parent
+                     and not list(result.parent.iterdir()))):
+            src.unlink(missing_ok=True)
+            if result.parent.exists():
+                result.parent.rmdir()
+            src.parent.rmdir()
+            _remove_print_marker(data, key)
+            return None
+    recoverable = matches and not checkpointed and receipt.get('state') == 'sheet_read'
+    return dict(state='receipt_required', request_id=key, receipt=receipt, recoverable=recoverable,
+                marker=str(marker), published=False, next_action='query_original_receipt_only')
 
 
 def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, require_clear: bool = False,
                design: str | None = None, template: bytes | None = None,
-               before_plot=None) -> tuple[dict, bytes | None]:
+               before_plot=None, retain_plot=False) -> tuple[dict, bytes | None]:
     """Stage only bytes. Plotting opens the temporary copy; other operations stay detached."""
     status = caxa_native_status()
     if status['state'] != 'ready':
@@ -295,9 +338,9 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
     write_op = 'edit_bom_copy' if bom else 'fill_copy'
     op = 'inspect_copy' if fields is None else write_op
     if design is not None:
-        if design not in ('inspect_pages_copy', 'inspect_text_copy', 'edit_text_copy', 'replace_title_copy', 'transform_copy', 'plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy', 'convert_version_copy') or bom:
+        if design not in ('inspect_title_copy', 'inspect_pages_copy', 'inspect_text_copy', 'edit_text_copy', 'replace_title_copy', 'transform_copy', 'plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy', 'resize_circles_copy', 'replace_frame_copy', 'edit_rows_copy', 'audit_links_copy', 'draw_copy', 'convert_version_copy') or bom:
             raise ValueError('Unsupported design operation.')
-        if (fields is None) != (design in ('inspect_pages_copy','inspect_text_copy','plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy')):
+        if (fields is None) != (design in ('inspect_title_copy','inspect_pages_copy','inspect_text_copy','plot_pdf_copy', 'inspect_paper_copy', 'inspect_design_copy', 'inspect_profile_copy')):
             raise ValueError('Unexpected design payload.')
         op = design
     if (template is not None) != (op in ('replace_frame_copy','replace_title_copy')):
@@ -305,6 +348,11 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
     capabilities = status.get('capabilities', [])
     if op=='plot_pdf_copy' and 'plot_original_guard' not in capabilities:
         return {'state':'not_started','reason':'plugin_update_required','required':'plot_original_guard','minimum_crx':'1.4'}, None
+    required = {'convert_version_copy': 'conversion_page_inventory', 'transform_copy': 'profile_xy_guard',
+                'inspect_title_copy': 'inspect_title_copy', 'replace_title_copy': 'inspect_title_copy',
+                'plot_pdf_copy': 'plot_recovery_v2'}.get(op)
+    if required and required not in capabilities:
+        return {'state':'not_started','reason':'plugin_update_required','required':required,'minimum_crx':'1.5'}, None
     drafting = op == 'draw_copy' and any(line[:1] in ('D', 'O', 'S', 'X') for line in fields.split('\n')[1:])
     if fields and op in ('fill_copy', 'edit_bom_copy'):
         require_clear = any(line.startswith(('CT\t', 'CF\t', 'C\t')) for line in fields.split('\n')[1:])
@@ -314,7 +362,7 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
     if (op not in capabilities or (bom and write_op not in capabilities)
             or (drafting and 'draft_annotations' not in capabilities)):
         return {'state': 'not_started', 'reason': 'plugin_update_required'}, None
-    if op in ('plot_pdf_copy','inspect_paper_copy'):
+    if op == 'plot_pdf_copy':
         unresolved=pending_print(data)
         if unresolved:
             return unresolved,None
@@ -334,15 +382,15 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
         if template is not None:
             with frame.open('xb') as stream:
                 stream.write(template)
-        if before_plot is not None:
-            if not printing:
-                raise ValueError('Only print requests accept a checkpoint.')
-            before_plot(key)
-        elif printing:
+        if before_plot is not None and not printing:
+            raise ValueError('Only print requests accept a checkpoint.')
+        if printing:
             dest = _print_marker(data)
             with dest.open('xb') as stream:
-                stream.write(_print_marker_payload(status['pid'], key))
-            marker = dest
+                marker = dest
+                stream.write(_print_marker_payload(status['pid'], key, before_plot is not None))
+            if before_plot is not None:
+                before_plot(key)
         in_flight = True
         reply = _submit({**status, 'state': 'host_found'}, key, op, fields=fields)
         in_flight = reply['state'] not in ('sheet_read', 'failed', 'not_started', 'bad_request')
@@ -363,15 +411,10 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
                 or exb_workflow._read_bytes(staged) != data):
             raise ValueError('Unexpected or changed CRX working copy. No output published.')
         if printing:
-            if (not _same_path(reply.pop('pdf_path', None), result) or result.stat().st_nlink != 1
-                    or reply.get('driver') != 'EXB To PDF.drv' or reply.get('restored') is not True
-                    or reply.get('output_mode') != 'extents' or reply.get('mapping') != 'fit'
-                    or result.stat().st_size > 128 * 1024 * 1024):
-                raise ValueError('Unverified CAXA PDF receipt. No output published.')
-            pdf = result.read_bytes()
-            # A checkpointed job releases its private files only after the page + record are durable.
-            in_flight = before_plot is not None
-            return reply, pdf
+            pdf = read_plot_result({**reply, 'document_path': str(expected)}, data)
+            # Keep both the PDF and receipt until their enclosing publication is durable.
+            in_flight = retain_plot or before_plot is not None
+            return {**reply, 'retained_plot': in_flight}, pdf
         return reply, exb_workflow._read_bytes(result) if fields is not None else None
     finally:
         # A timeout or interrupted client does not stop the CAXA callback. Leave its files alone.

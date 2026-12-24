@@ -18,8 +18,10 @@ $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))
 if (!$binary.Contains('draw_copy') -or !$binary.Contains('inspect_profile_copy') -or !$binary.Contains('draft_annotations') -or !$binary.Contains('explicit_clear') `
     -or !$binary.Contains('inspect_paper_copy') -or !$binary.Contains('plot_pdf_copy') `
     -or !$binary.Contains('plot_original_guard') -or !$binary.Contains('edit_text_copy') -or !$binary.Contains('inspect_pages_copy') `
-    -or !$binary.Contains('replace_title_copy') -or !$binary.Contains('transform_copy') -or !$binary.Contains('convert_version_copy')) {
-    throw 'CRX lacks required drawing operations. Build the 1.4 candidate before packaging.'
+    -or !$binary.Contains('replace_title_copy') -or !$binary.Contains('transform_copy') -or !$binary.Contains('convert_version_copy') `
+    -or !$binary.Contains('conversion_page_inventory') -or !$binary.Contains('plot_recovery_v2') `
+    -or !$binary.Contains('inspect_title_copy') -or !$binary.Contains('profile_xy_guard')) {
+    throw 'CRX lacks required drawing operations. Build the 1.5 candidate before packaging.'
 }
 $uv = (Get-Command uv -CommandType Application | Select-Object -First 1).Source
 

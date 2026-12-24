@@ -77,7 +77,7 @@ async def verify(args, tmp):
                 check(handshake.serverInfo.version == info['Service version'] == host['service']['version'],info)
                 check(host['service']['manifest_consistent'] and Path(host['service']['directory'])==root,host)
                 check(status['service']==host['service'] and status['service']['tool_count']==len(names),status)
-            check(status['service']['expected_crx']=='1.4' and status['plot_pdf']['available'], status['plot_pdf'])
+            check(status['service']['expected_crx']=='1.5' and status['plot_pdf']['available'], status['plot_pdf'])
             check(Path(status['plot_pdf']['executable'])==root/'runtime/python.exe',status['plot_pdf'])
             check((root/'examples/engineering-rules.json').is_file(), 'Missing rule example')
             sample_pdf = working/'校验样本.pdf'

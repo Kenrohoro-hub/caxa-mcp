@@ -75,6 +75,26 @@ class SheetTests(TestCase):
             b['space_name']='P1'
             with self.assertRaises(ValueError):papers._pages(b'saved')
 
+    def test_title_with_same_fields_requires_native_layout_change(self):
+        fields = [dict(name='图号', value='A')]
+        with TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            source, target, template = root/'in.exb', root/'out.exb', root/'t.chd'
+            source.write_bytes(b'input')
+            template.write_bytes(b'chd')
+            rev = papers.exb._revision(b'input')
+            old = dict(title=fields, scanned_entities=5, title_layout=dict(geometry=[['line', [0,0,0], [1,0,0]]]))
+            changed = dict(old, title_layout=dict(geometry=[['line', [0,0,0], [2,0,0]]]))
+            args = (str(source), str(target), str(template), 'P', rev)
+            with patch.object(papers.sheets, '_check_page'), patch.object(papers.design, '_verify'), \
+                 patch.object(papers.design, '_request', side_effect=[(old,None),(old,b'resaved'),(old,None),(changed,b'new')]):
+                with self.assertRaisesRegex(ValueError, '未产生'):
+                    papers.caxa_apply_title_template(*args)
+                result = papers.caxa_apply_title_template(*args)
+            self.assertTrue(result['definition_changed'])
+            self.assertEqual(result['old_fields'], result['new_fields'])
+            self.assertFalse(target.exists())
+
     def test_ambiguous_title_and_number_mapping(self):
         fields=[dict(name='图号',value='A')]
         with self.assertRaises(ValueError):papers._title_fields(fields*2)

@@ -53,18 +53,18 @@ def _serial_review(sheet):
     rows = defaultdict(list)
     issues = []
     for i, row in enumerate(table['rows'], 1):
-        serial = (row[col] or '').strip().removeprefix('$') if row and col < len(row) else ''
+        serial = sheets._display_serial(row[col]) if row and col < len(row) else ''
         if not serial:
             issues.append(dict(issue='unknown_serial', row=i))
         else:
             rows[serial].append(i)
     shown = defaultdict(list)
     for i, values in enumerate(labels, 1):
-        if not values or not all(t.strip().removeprefix('$').isdigit() for t in values):
+        if not values or not all(sheets._display_serial(t).isdigit() for t in values):
             issues.append(dict(issue='unresolved_callout', callout=i))
         else:
             for text in values:
-                shown[text.strip().removeprefix('$')].append(i)
+                shown[sheets._display_serial(text)].append(i)
     for key in sorted(rows.keys() | shown.keys()):
         where = dict(serial=key, rows=rows[key][:20], callouts=shown[key][:20])
         for condition, issue in ((len(rows[key])>1, 'duplicate_serial'), (not rows[key], 'no_matching_row'),

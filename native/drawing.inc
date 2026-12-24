@@ -14,7 +14,20 @@ CRxDbObjectId drafting_layer(CRxDbDatabase& db, wchar_t type) {
     return id;
 }
 
-int drawing_rows(CRxDbDatabase& db, int skip, std::ostringstream* out) {
+void require_xy_circle(CRxDbCircle& circle) {
+    const auto center=circle.center();
+    const auto radius=circle.radius();
+    CRxDbExtents extents;
+    check(circle.getGeomExtents(extents), "circle_world_extents");
+    const auto lo=extents.minPoint(), hi=extents.maxPoint();
+    const double tol=(std::max)(1e-9,radius*1e-10);
+    if (!(std::isfinite(radius) && radius>0 && center.z==0 && std::abs(lo.z)<1e-9 && std::abs(hi.z)<1e-9 &&
+          std::abs(center.x-lo.x-radius)<tol && std::abs(hi.x-center.x-radius)<tol &&
+          std::abs(center.y-lo.y-radius)<tol && std::abs(hi.y-center.y-radius)<tol))
+        throw QueryError{"non_xy_profile"};
+}
+
+int drawing_rows(CRxDbDatabase& db, int skip, std::ostringstream* out, bool requireXY=false) {
     const auto space = object<CRxDbBlockTableRecord>(db.currentSpaceId(), "open_drawing_space");
     CRxDbBlockTableRecordIterator* raw = nullptr;
     check(space->newIterator(raw, true, true), "drawing_iterator");
@@ -32,6 +45,7 @@ int drawing_rows(CRxDbDatabase& db, int skip, std::ostringstream* out) {
         if (layer->isLocked() || layer->isFrozen() || layer->isOff()) throw QueryError{"protected_layer"};
         if (n > skip + 1) *out << ',';
         if (auto line = CRxDbLine::cast(entity)) {
+            if (requireXY && (line->startPoint().z!=0 || line->endPoint().z!=0)) throw QueryError{"non_xy_profile"};
             CxCHAR* text = nullptr;
             check(layer->getName(text), "line_layer_name");
             std::unique_ptr<CxCHAR, decltype(&SysFreeString)> name(text, &SysFreeString);
@@ -46,8 +60,25 @@ int drawing_rows(CRxDbDatabase& db, int skip, std::ostringstream* out) {
             *out << ',' << diam->leaderLength();
         } else if (auto arc = CRxDbArc::cast(entity)) {
             *out << "[\"A\","; point_json(*out, arc->center());
-            *out << ',' << arc->radius() << ',' << arc->startAngle() << ',' << arc->endAngle();
+            if (!requireXY) *out << ',' << arc->radius() << ',' << arc->startAngle() << ',' << arc->endAngle();
+            else {
+                const auto normal=arc->normal();
+                const auto center=arc->center();
+                if (!(std::abs(normal.x)<1e-9 && std::abs(normal.y)<1e-9 &&
+                      std::abs(std::abs(normal.z)-1)<1e-9 && center.z==0)) throw QueryError{"non_xy_profile"};
+                CRxGePoint3d start,end;
+                check(arc->getStartPoint(start),"arc_world_start");
+                check(arc->getEndPoint(end),"arc_world_end");
+                if (normal.z<0) std::swap(start,end);
+                constexpr double tau = 6.2831853071795864769;
+                const double a=std::atan2(start.y-center.y,start.x-center.x);
+                const double b=std::atan2(end.y-center.y,end.x-center.x);
+                const double sweep=std::fmod(b-a+tau,tau);
+                if (!(sweep>1e-12 && tau-sweep>1e-12)) throw QueryError{"ambiguous_arc_sweep"};
+                *out << ',' << arc->radius() << ',' << a << ',' << a+sweep;
+            }
         } else if (auto circle = CRxDbCircle::cast(entity)) {
+            if (requireXY) require_xy_circle(*circle);
             *out << "[\"C\","; point_json(*out, circle->center()); *out << ',' << circle->radius();
         } else if (auto text = CRxDbText::cast(entity)) {
             *out << "[\"T\","; point_json(*out, text->position());

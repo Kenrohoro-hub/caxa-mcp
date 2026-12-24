@@ -70,7 +70,7 @@ def _serials(sheet):
         raw = row['values'][cols['serial']]
         if not re.fullmatch(r'\$?[1-9][0-9]{0,8}', raw):
             raise ValueError('Require positive numeric serials with optional native $ prefix.')
-        serials[key] = raw.removeprefix('$')
+        serials[key] = sheets._display_serial(raw)
     if len(set(serials.values())) != len(rows):
         raise ValueError('Duplicate serials in this BOM.')
     return serials
@@ -102,7 +102,7 @@ def _links(data, sheet):
     col = sheets._columns(headers, sheet['bom']['rows'])[0]['serial']
     if col not in indices:
         raise ValueError('The serial column is not displayed.')
-    expected = [[v[i].removeprefix('$') if i == col else v[i] for i in indices] for v in sheet['bom']['rows']]
+    expected = [[sheets._display_serial(v[i]) if i == col else v[i] for i in indices] for v in sheet['bom']['rows']]
     if cached['rows'] != expected:
         raise ValueError('Displayed BOM does not match native rows. No output published.')
     links = []

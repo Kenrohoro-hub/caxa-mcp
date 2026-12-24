@@ -525,6 +525,7 @@ void fill_page(CRxDbDatabase& db, const std::wstring& payload, const std::string
 #include "plot.inc"
 
 UINT_PTR plot_owner() { return reinterpret_cast<UINT_PTR>(plot::owner.load()); }
+UINT_PTR plot_child() { return reinterpret_cast<UINT_PTR>(plot::pickerChild.load()); }
 
 std::string advance_plot() {
     auto& job = plot::current;
@@ -555,8 +556,10 @@ CRxDb::CRxDbExbVersion parse_exb_version(const std::wstring& payload, std::strin
 }
 
 std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstring& changes, const std::string& op) {
-    const bool design = op == "replace_title_copy" || op == "inspect_text_copy" || op == "edit_text_copy" ||
+    const bool design = op == "inspect_title_copy" || op == "replace_title_copy" || op == "inspect_text_copy" || op == "edit_text_copy" ||
                         op == "transform_copy" || op == "inspect_design_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy";
+    const bool printing = op == "plot_pdf_copy";
+    bool openingForPrint = false;
     try {
         auto manager = crxDocManager;
         if (!manager || !manager->isApplicationContext()) throw QueryError{"application_context_unavailable"};
@@ -564,13 +567,12 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
         const auto n = GetTempPathW(MAX_PATH, temp);
         if (!n || n >= MAX_PATH) throw QueryError{"temporary_path_unavailable"};
         auto dir = std::wstring(temp) + L"caxa-sheet-" + std::wstring(key.begin(), key.end());
-        const bool printing = op == "plot_pdf_copy";
         const auto stem = printing ? L"plot-" + std::wstring(key.begin(), key.end()) : std::wstring(L"input");
         const auto path = dir + L"\\" + stem + L".exb", output = dir + L"\\saved", dest = output + L"\\result.exb";
         std::wstring paper;
         bool landscape = false;
         CRxDb::CRxDbExbVersion conversionVersion = CRxDb::kEXB_CURRENT;
-        std::string conversionLabel;
+        std::string conversionLabel, beforeConversion;
         const auto flags = GetFileAttributesW(dir.c_str()), attrs = GetFileAttributesW(path.c_str());
         if (flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_DIRECTORY) ||
             (flags & FILE_ATTRIBUTE_REPARSE_POINT) || attrs == INVALID_FILE_ATTRIBUTES ||
@@ -591,7 +593,7 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
                 std::ostringstream out;
                 out.imbue(std::locale::classic());
                 out << std::setprecision(17) << data << ",\"drawn\":[";
-                drawing_rows(db, 0, &out);
+                drawing_rows(db, 0, &out, true);
                 out << ']';
                 check_size(out);
                 data = out.str();
@@ -602,6 +604,7 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
                     added = draw_primitives(db, changes, blank);
                 } else if (op == "convert_version_copy") {
                     conversionVersion = parse_exb_version(changes, conversionLabel);
+                    beforeConversion = page_inventory(db, path.c_str());
                 } else fill_page(db, changes, op, dir);
                 if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
                 const auto saveVersion = op == "audit_links_copy" ? CRxDb::kEXB_VER_2007 :
@@ -612,6 +615,7 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
         if (printing) {
             if (manager->mdiActiveDocument() != active) throw QueryError{"active_document_changed"};
             if (!CreateDirectoryW(output.c_str(), nullptr)) throw QueryError{"cannot_reserve_result"};
+            openingForPrint = true;
             return plot::begin(dispatcher, path, output + L"\\result.pdf", paper, landscape, data);
         }
         if (!changes.empty()) {
@@ -619,6 +623,9 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
             check(reopened.readDwgFile(dest.c_str()), "reopen_new_exb");
             data = extra_snapshot(reopened,op,sheet_snapshot(&reopened, dest.c_str(), design || drawing));
             if (op == "convert_version_copy") {
+                if (page_inventory(reopened, path.c_str()) != beforeConversion)
+                    throw QueryError{"conversion_page_inventory_changed"};
+                data += ",\"conversion_page_inventory_verified\":true";
                 data += ",\"conversion_target\":\"" + conversionLabel +
                     "\",\"conversion_api\":\"CRxDbDatabase.saveAs(CRxDbExbVersion)\"";
             }
@@ -635,8 +642,10 @@ std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstri
         if (manager->mdiActiveDocument() != active) throw QueryError{"active_document_changed"};
         return data;
     } catch (const QueryError& error) {
-        return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"';
+        return std::string("\"state\":\"failed\",\"reason\":\"") + error.reason + '"' +
+            (printing && !openingForPrint ? ",\"submitted\":false" : "");
     } catch (...) {
-        return "\"state\":\"failed\",\"reason\":\"copy_host_exception\"";
+        return std::string("\"state\":\"failed\",\"reason\":\"copy_host_exception\"") +
+            (printing && !openingForPrint ? ",\"submitted\":false" : "");
     }
 }

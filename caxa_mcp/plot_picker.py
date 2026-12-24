@@ -31,13 +31,13 @@ def _safe_class(hwnd):
         return ''
 
 
-def _is_owned_by(dialog, owner, pid, max_depth=5):
+def _is_owned_by(dialog, owner, pid, *, pulse=False, max_depth=5):
     """Return True when dialog is owned by owner through same-process owners."""
     cur = dialog
-    for _ in range(max_depth):
+    for depth in range(max_depth):
         if not cur or not gui.IsWindow(cur):
             return False
-        if process.GetWindowThreadProcessId(cur)[1] != pid:
+        if process.GetWindowThreadProcessId(cur)[1] != pid and not (depth == 0 and pulse):
             return False
         parent = gui.GetWindow(cur, con.GW_OWNER)
         if not parent:
@@ -48,16 +48,27 @@ def _is_owned_by(dialog, owner, pid, max_depth=5):
     return False
 
 
+def _is_pulse(dialog):
+    if (_safe_class(dialog) != 'PulseFolderPickerWindow' or
+            gui.GetWindowText(dialog) not in ('保存', 'Save')):
+        return False
+    other = process.GetWindowThreadProcessId(dialog)[1]
+    handle = win32api.OpenProcess(con.PROCESS_QUERY_INFORMATION | con.PROCESS_VM_READ, False, other)
+    try:
+        return Path(process.GetModuleFileNameEx(handle, 0)).name.casefold() == 'pulse.exe'
+    finally:
+        handle.Close()
+
+
+def _expected_pdf_name(value, expected):
+    # Windows IFileSaveDialog may display only the stem when it hides known extensions.
+    return value.casefold() in (expected.casefold(), Path(expected).stem.casefold())
+
+
 def _filename(dialog, pid, expected_name=None):
     cls, title = gui.GetClassName(dialog), gui.GetWindowText(dialog)
     other = process.GetWindowThreadProcessId(dialog)[1]
-    if cls == 'PulseFolderPickerWindow' and title in ('保存', 'Save'):
-        handle = win32api.OpenProcess(con.PROCESS_QUERY_INFORMATION | con.PROCESS_VM_READ, False, other)
-        try:
-            if Path(process.GetModuleFileNameEx(handle, 0)).name.lower() != 'pulse.exe':
-                return None
-        finally:
-            handle.Close()
+    if cls == 'PulseFolderPickerWindow' and _is_pulse(dialog):
         ids = {102}
     elif (other == pid and cls == '#32770' and title.casefold() in
           ('另存为', '保存', '保存为', '保存文件', '输出pdf文件', 'save', 'save as')):
@@ -90,11 +101,10 @@ def _filename(dialog, pid, expected_name=None):
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1 and expected_name is not None:
-        target = expected_name.casefold()
         exact = []
         for child in matches:
             try:
-                if _text(child).casefold() == target:
+                if _expected_pdf_name(_text(child), expected_name):
                     exact.append(child)
             except (OSError, ValueError, pywintypes.error):
                 continue
@@ -114,24 +124,26 @@ def _active_mdi_child(owner):
         return None, None
 
 
-def accept(pid: int, owner: int, staged: Path, result: Path) -> bool:
+def accept(pid: int, owner: int, staged: Path, result: Path, *, expected_child=None) -> bool:
     """False while waiting. Send IDOK only once and only to the verified picker."""
     dialog = ctypes.windll.user32.GetLastActivePopup(ctypes.c_void_p(owner))
 
     def matches():
+        cross_process = bool(dialog and gui.IsWindow(dialog) and process.GetWindowThreadProcessId(dialog)[1] != pid)
+        pulse = cross_process and expected_child and _is_pulse(dialog)
         mdi, child = _active_mdi_child(owner)
         return (dialog and dialog != owner and gui.IsWindow(dialog) and gui.IsWindowVisible(dialog)
                 and gui.IsWindowEnabled(dialog) and not gui.IsWindowEnabled(owner)
-                and _is_owned_by(dialog, owner, pid)
+                and (not cross_process or pulse) and _is_owned_by(dialog, owner, pid, pulse=pulse)
                 and process.GetWindowThreadProcessId(owner)[1] == pid
-                and mdi and child and gui.IsWindow(child) and gui.GetParent(child) == mdi
+                and mdi and child and (expected_child is None or child == expected_child) and gui.IsWindow(child) and gui.GetParent(child) == mdi
                 and ctypes.windll.user32.GetLastActivePopup(ctypes.c_void_p(owner)) == dialog)
 
     if not matches():
         return False
     expected_name = staged.with_suffix('.pdf').name
     edit = _filename(dialog, pid, expected_name)
-    if not edit or _text(edit).casefold() != expected_name.casefold():
+    if not edit or not _expected_pdf_name(_text(edit), expected_name):
         return False
     if (result != staged.parent / 'saved' / 'result.pdf' or result.parent.resolve(strict=True) != result.parent
             or os.path.lexists(result) or not matches()):
@@ -149,5 +161,8 @@ def accept(pid: int, owner: int, staged: Path, result: Path) -> bool:
                                    con.SMTO_ABORTIFHUNG, 1500)
         except (OSError, pywintypes.error):
             pass
+    if (not matches() or not gui.IsChild(dialog, edit) or _text(edit) != str(result)
+            or result.parent.resolve(strict=True) != result.parent or os.path.lexists(result)):
+        raise ValueError('PDF save target or window changed. No confirmation sent.')
     gui.PostMessage(dialog, con.WM_COMMAND, con.IDOK, 0)
     return True

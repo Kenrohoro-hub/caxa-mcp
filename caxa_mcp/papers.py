@@ -153,7 +153,7 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
     """使用官方 .chd 模板新增或替换标题栏，自动保留同名非空字段。field_map 为准确旧字段名到新字段名。
 
     expected_defaults 可明确接受模板自带的准确非空值（如图纸比例 1:1），不允许覆盖已有值或签审。
-    CRX 1.4。预览会在私有副本试装并核对；同参数带 preview_id 才发布新 EXB。拒绝丢失旧值、签审、重复字段和冲突。
+    CRX 1.5。预览在私有副本试装并核对可读版式；同参数带 preview_id 才发布新 EXB。拒绝丢失旧值、签审、重复字段和冲突。
     """
     path,data,rev=design._source(file_path,file_revision)
     out=exb._output_path(output_path)
@@ -163,7 +163,7 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
     batch._validate_name(out.name)
     raw=design._template(template,extension='.chd')
     try:
-        before,_=design._request(data)
+        before,_=design._request(data,'inspect_title_copy')
         sheets._check_page(before,space_name)
         old=_title_fields(before['title'])
         field_map=field_map or {}
@@ -177,6 +177,9 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
                     raise ValueError('图号、图名和材料只能在对应同类字段间迁移。')
         after,saved=design._request(data,'replace_title_copy',space_name,raw)
         new=_title_fields(after['title'])
+        template_layout=after.get('title_layout')
+        if not template_layout or not template_layout.get('geometry'):
+            raise ValueError('无法读取新标题栏的线或文字定义，未发布。')
         if not new or set(field_map.values())-new.keys():
             raise ValueError('目标模板无可读标题栏或映射字段不存在。')
         preserved={}
@@ -204,13 +207,19 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
             result,saved=sheets._fill_verified(saved,after,edits,payload)
             if not saved:
                 return dict(result,published=False)
-            after,_=design._request(saved)
+            after,_=design._request(saved,'inspect_title_copy')
         design._verify(expected,after)
-        if not saved or saved==data or list(old)==list(new):
+        if after.get('title_layout')!=template_layout:
+            raise ValueError('恢复字段后标题栏定义发生非预期变化。')
+        if not saved or saved==data or old and not before.get('title_layout') and list(old)==list(new):
+            raise ValueError('无法确认原标题栏版式，未发布。')
+        if list(old)==list(new) and before.get('title_layout')==template_layout:
             raise ValueError('未产生可验证的标题栏变更。')
         plan=dict(operation='replace_title' if old else 'add_title',file_path=str(path),output_path=str(out),file_revision=rev,
                   template_revision=exb._revision(raw),template_path=str(template),space_name=space_name,field_map=field_map,
-                  old_fields=list(old),new_fields=list(new),preserved=preserved,template_defaults=defaults)
+                  old_fields=list(old),new_fields=list(new),preserved=preserved,template_defaults=defaults,
+                  definition_changed=before.get('title_layout')!=template_layout,
+                  definition_revision=_stamp(template_layout))
         def unchanged():
             batch._read_unchanged(path,rev)
             if design._template(template,extension='.chd')!=raw or out.parent.resolve(strict=True)!=out.parent:

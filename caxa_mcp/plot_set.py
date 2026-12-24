@@ -50,11 +50,6 @@ def _previous(base):
     return rows,exb._revision(raw)
 
 
-def _not_sent(receipt):
-    return (receipt['state'] in ('bad_request','not_started') or
-            receipt['state']=='failed' and receipt.get('submitted') is False)
-
-
 def _pending(job):
     if not job.exists():
         return {}
@@ -66,7 +61,7 @@ def _pending(job):
             continue
         key=native._key(_read(marker,64).decode('ascii'))
         receipt=native.caxa_native_status(key)
-        if receipt.get('request_id')!=key or not (_not_sent(receipt) or receipt['state']=='sheet_read'):
+        if receipt.get('request_id')!=key or not (native.plot_not_submitted(receipt) or receipt['state']=='sheet_read'):
             return dict(state='receipt_required',page=n+1,request_id=key,receipt=receipt,
                         next_action='query_original_receipt_only',published=False)
         pending[n]=receipt
@@ -74,38 +69,13 @@ def _pending(job):
 
 
 def _release_native(row, original, pdf):
-    """Remove only a matching completed, checkpointed native job, never a user path."""
-    key=native._key(row['request_id'])
-    folder=Path(native.win32api.GetTempPath()).resolve(strict=True)/('caxa-sheet-'+key)
-    if not folder.exists():
-        return
-    src=folder/f'plot-{key}.exb'
-    result=folder/'saved'/'result.pdf'
-    plot._folder(result.parent)
-    if set(folder.iterdir())!={src,result.parent} or set(result.parent.iterdir())!={result}:
-        raise ValueError('原生暂存目录出现未知文件，保留现场。')
-    if _read(src)!=original or _read(result)!=pdf:
-        raise ValueError('原生暂存材料发生变化。')
-    _remove_owned(result,pdf)
-    _remove_owned(src,original)
-    result.parent.rmdir()
-    folder.rmdir()
-    # Ordinary plots keep a receipt marker outside the private folder while
-    # the CAXA callback is in flight; remove only this request's marker.
-    native._remove_print_marker(original, key)
+    native.release_plot_result(row['request_id'], original, pdf)
 
 
 def _recover(receipt, row, original):
-    key=native._key(receipt['request_id'])
-    folder=Path(native.win32api.GetTempPath()).resolve(strict=True)/('caxa-sheet-'+key)
-    src=folder/f'plot-{key}.exb'
-    result=folder/'saved'/'result.pdf'
-    if (not native._same_path(receipt.get('document_path'),src) or not native._same_path(receipt.get('pdf_path'),result)
-            or receipt.get('driver')!='EXB To PDF.drv' or receipt.get('restored') is not True
-            or receipt.get('output_mode')!='extents' or receipt.get('mapping')!='fit'
-            or any(row[k]!=v for k,v in plot._paper(receipt).items()) or _read(src)!=original):
-        raise ValueError('原回执无法与图纸及打印输出对应，不重发。')
-    return _read(result)
+    if any(row[k] != v for k, v in plot._paper(receipt).items()):
+        raise ValueError('原回执打印图幅与预览不符。')
+    return native.read_plot_result(receipt, original)
 
 
 def _resume(job, plan_id, rows, pending, selected):
@@ -125,7 +95,7 @@ def _resume(job, plan_id, rows, pending, selected):
             row.update(action='resume',pdf_revision=result['pdf_revision'],request_id=result['request_id'])
         elif n in pending:
             receipt=pending[n]
-            if _not_sent(receipt):
+            if native.plot_not_submitted(receipt):
                 row['retry_unsubmitted']=receipt['request_id']
             else:
                 data=_recover(receipt,row,batch._read_unchanged(selected[row['file']],row['source_revision']))
@@ -177,6 +147,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
         pending = _pending(job)
         if 'state' in pending:
             return dict(pending,checkpoint_folder=str(job))
+        requested_files = files
         if order in ('number','assembly'):
             from . import drawing_set, engineering
             scan = drawing_set._scan(root,recursive,'native_file')
@@ -201,7 +172,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
             files = sorted(plot._selection(root,recursive,files),key=_natural)
         elif order != 'input':
             raise ValueError('不支持的顺序。')
-        plan, selected = plot._plan(root,output,recursive,files,group_by_paper,book_name,None,book_by_paper)
+        plan, selected = plot._plan(root,output,recursive,files,group_by_paper,book_name,None,book_by_paper,checkpointed=True)
         if selected is None:
             return plan
         rows, books = plan['drawings'],plan['books']
@@ -227,7 +198,8 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                 row['action'] = 'changed' if prev else 'added'
                 dirty.append(i+1)
         plan.update(removed=sorted(old.keys()-selected.keys()),previous_revision=prior,order=order,root_number=root_number,
-                    changes_book=changes_book,previous_folder=previous_folder,changed_pages=dirty)
+                    changes_book=changes_book,previous_folder=previous_folder,changed_pages=dirty,
+                    selection_scope='assembly' if order == 'assembly' else 'folder' if requested_files is None else 'explicit')
         if changes_book and dirty and prior:
             target = output/'本次变更图纸.pdf'
             if any(Path(r['output_path'])==target for r in rows+books):
@@ -239,7 +211,8 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
         count = sum(row['action'] not in ('reuse','resume','recover') for row in rows)
         plan.update(checkpoint_folder=str(job),print_count=count,reuse_count=len(rows)-count)
         def unchanged():
-            if _previous(previous_folder)[1] != prior or plot._selection(root,recursive,files) != selected:
+            scope = files if order == 'assembly' else requested_files
+            if _previous(previous_folder)[1] != prior or plot._selection(root,recursive,scope) != selected:
                 raise ValueError('图纸或上次清单发生变化。')
             for row in rows:
                 batch._read_unchanged(selected[row['file']],row['source_revision'])
@@ -270,7 +243,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                         _remove_owned(marker,row['retry_unsubmitted'].encode('ascii'))
                     failure = plot._stage_page(src,row,target,before_plot=lambda k:_write(marker,k.encode('ascii')))
                     if failure:
-                        if _not_sent(failure['receipt']) and marker.is_file() and failure['receipt'].get('request_id'):
+                        if native.plot_not_submitted(failure['receipt']) and marker.is_file() and failure['receipt'].get('request_id'):
                             _remove_owned(marker,native._key(failure['receipt']['request_id']).encode('ascii'))
                         return {**plan,**failure,'completed_pages':i}
                     data = _read(target)

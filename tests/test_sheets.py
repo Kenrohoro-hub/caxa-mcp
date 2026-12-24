@@ -46,11 +46,13 @@ class SheetTests(TestCase):
             self.assertIsNone(sheets._cells([0, 3, 4], items))
 
     def test_partial_ambiguous_and_non_numeric_quantities_do_not_become_totals(self):
-        stats = sheets._statistics(['序号', '数量', '材料'], [['03', '2.5', '钢'], ['03', '一套', '钢'], None])
+        stats = sheets._statistics(['序号', '数量', '材料'],
+                                   [['$03', '2.5', '钢'], ['03', '一套', '钢'], None, ['3', '4', '钢']])
         self.assertEqual(stats['duplicate_serials'], ['03'])
+        self.assertEqual(stats['duplicate_serial_rows'], [1, 2])
         self.assertEqual(stats['unresolved_quantity_rows'], [2, 3])
         self.assertIsNone(stats['quantity_total'])
-        self.assertEqual(stats['known_quantity_by_material'], {'钢': '2.5'})
+        self.assertEqual(stats['known_quantity_by_material'], {'钢': '4'})
         self.assertIsNone(sheets._statistics(['数量', '用量'], [['2', '3']])['quantity_total'])
         self.assertIsNone(sheets._statistics([], [])['quantity_total'])
 

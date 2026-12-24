@@ -17,6 +17,7 @@ std::string query_current_circles();
 std::string read_sheet(const std::wstring& path);
 std::string advance_plot();
 UINT_PTR plot_owner();
+UINT_PTR plot_child();
 std::string sheet_copy(HWND dispatcher, const std::string& key, const std::wstring& changes, const std::string& op);
 std::string open_exb(const std::wstring& path);
 namespace {
@@ -32,7 +33,9 @@ std::string activeId, receipt;
 std::wstring activePayload;
 std::string activeOp;
 // A page inventory or a second preview must not discard a completed driver's receipt.
-std::deque<std::pair<std::string,std::string>> pastPlots;
+std::deque<std::pair<std::string,std::string>> pastPlots, pastCopies;
+size_t pastCopyBytes = 0;
+constexpr size_t kMaxCopyReceipts = 32, kMaxCopyReceiptBytes = 4 * 1024 * 1024;
 struct Phase { enum Value { none, queued, running, final }; };
 Phase::Value phase = Phase::none;
 UINT_PTR generation = 0;
@@ -75,28 +78,37 @@ std::string dispatch(const std::string& msg) {
         return wrap(zero, field("bad_request"));
     const bool needsPath = op == "open" || op == "sheet";
     const bool writeCopy = op == "edit_text_copy" || op == "replace_title_copy" || op == "transform_copy" || op == "draw_copy" || op == "fill_copy" || op == "edit_bom_copy" || op == "resize_circles_copy" || op == "replace_frame_copy" || op == "edit_rows_copy" || op == "audit_links_copy" || op == "convert_version_copy";
-    const bool copy = op == "inspect_pages_copy" || op == "inspect_text_copy" || op == "plot_pdf_copy" || op == "inspect_paper_copy" || op == "inspect_profile_copy" || op == "inspect_copy" || op == "inspect_design_copy" || writeCopy;
+    const bool copy = op == "inspect_pages_copy" || op == "inspect_text_copy" || op == "plot_pdf_copy" || op == "inspect_paper_copy" || op == "inspect_profile_copy" || op == "inspect_copy" || op == "inspect_design_copy" || op == "inspect_title_copy" || writeCopy;
     if ((needsPath || writeCopy) != (newline != std::string::npos)) return wrap(key, field("bad_request"));
     auto path = newline != std::string::npos ? decode_utf8(msg.substr(newline + 1)) : std::wstring();
     if (writeCopy && (path.empty() || path.find(L'\r') != std::wstring::npos)) return wrap(key, field("bad_request"));
     if (needsPath && !valid_path(path)) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\",\"plot_original_guard\",\"inspect_pages_copy\",\"inspect_text_copy\",\"edit_text_copy\",\"replace_title_copy\",\"transform_copy\",\"convert_version_copy\"],\"plugin_version\":\"1.4\"");
+    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\",\"plot_original_guard\",\"inspect_pages_copy\",\"inspect_text_copy\",\"edit_text_copy\",\"replace_title_copy\",\"transform_copy\",\"convert_version_copy\",\"conversion_page_inventory\",\"inspect_title_copy\",\"plot_recovery_v2\",\"profile_xy_guard\"],\"plugin_version\":\"1.5\"");
     if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath && !copy)) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
         if (activeOp == "plot_pdf_copy" && phase == Phase::running) {
             const auto owner = plot_owner();
-            if (owner) return wrap(key, field("running") + ",\"pdf_owner\":" + std::to_string(owner));
+            if (owner) return wrap(key, field("running") + ",\"pdf_owner\":" + std::to_string(owner) +
+                                   ",\"pdf_child\":" + std::to_string(plot_child()));
         }
         return wrap(key,phase == Phase::final ? receipt : field(phase == Phase::queued ? "queued" : "running"));
     }
     for (const auto& item : pastPlots) if (item.first == key) return wrap(key, item.second);
+    for (const auto& item : pastCopies) if (item.first == key) return wrap(key, item.second);
     if (op != "query" && !needsPath && !copy) return wrap(key, field("unknown_request"));
     if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_operation_busy\"");
     if (phase == Phase::final && activeOp == "plot_pdf_copy") {
         pastPlots.emplace_back(activeId,receipt);
         if (pastPlots.size()>128) pastPlots.pop_front();
+    } else if (phase == Phase::final && receipt.size() <= kMaxCopyReceiptBytes) {
+        pastCopyBytes += receipt.size();
+        pastCopies.emplace_back(activeId, std::move(receipt));
+        while (pastCopies.size() > kMaxCopyReceipts || pastCopyBytes > kMaxCopyReceiptBytes) {
+            pastCopyBytes -= pastCopies.front().second.size();
+            pastCopies.pop_front();
+        }
     }
     activeId = key; activeOp = op; activePayload = std::move(path); receipt.clear(); phase = Phase::queued;
     if (!PostMessageW(window,kRun,++generation,0)) {phase = Phase::final; receipt = field("not_started"); return wrap(key,receipt);}

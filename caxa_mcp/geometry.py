@@ -119,7 +119,7 @@ def caxa_check_profile(file_path:str,file_revision:str|None=None,tolerance:float
 def caxa_transform_profile(file_path:str,output_path:str,file_revision:str,indices:list[int],
                            operation:Literal['move','rotate','mirror','scale','copy'],origin:list[float],
                            value:float=0,preview_id:str|None=None) -> dict:
-    """CRX 1.4 单页简单轮廓副本变换。按 inspect_native_profile 返回顺序，索引从 1 开始。
+    """CRX 1.5 单页 XY 轮廓副本变换。按 inspect_native_profile 返回顺序，索引从 1 开始。
 
     move/copy: origin=[dx,dy]；rotate/mirror: origin 为基点、value 为逆时针角度/镜轴角度；scale 为正倍数。
     只变换选中的线、圆弧、圆，不自动更新标注或约束；copy 追加同类基本图元，不复制自定义样式。

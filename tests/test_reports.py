@@ -35,9 +35,9 @@ class ReportTests(TestCase):
         self.assertIn('序号重复', data['rows'][0][-1])
         self.assertIn('单元格未定位', data['rows'][-1][-1])
         totals = {(g['kind'], g['label'], g['unit']): g['total'] for g in data['groups']}
-        self.assertEqual(totals['材料', '45', '件'], 0)
-        self.assertEqual(totals['采购', '外购', '件'], 0)
-        self.assertEqual(totals['材料', '45', 'kg'], 2.75)
+        self.assertIsNone(totals['材料', '45', '件'])
+        self.assertIsNone(totals['采购', '外购', '件'])
+        self.assertIsNone(totals['材料', '45', 'kg'])
         self.assertIsNone(totals['采购', '待核对', '件'])
         self.assertEqual(totals['采购', '未标明', '件'], 4)
 
