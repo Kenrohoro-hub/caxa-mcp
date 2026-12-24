@@ -100,20 +100,25 @@ class CAXAController:
     def matching_processes(self) -> tuple[list[int], bool]:
         """Return PIDs whose executable matches the configured path and flag unverified candidates."""
         executable = os.path.basename(self.caxa_path)
+        fallback = False
         try:
             output = subprocess.check_output(
                 ["tasklist", "/FI", f"IMAGENAME eq {executable}", "/FO", "CSV", "/NH"],
                 text=True, errors="replace", timeout=5,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
+            candidates = [int(row[1]) for row in csv.reader(output.splitlines())
+                          if len(row) > 1 and row[0].casefold() == executable.casefold() and row[1].isdigit()]
         except (OSError, subprocess.SubprocessError):
-            return [], True
+            # tasklist can be denied by endpoint policy even when process inspection is allowed.
+            try:
+                candidates = list(win32process.EnumProcesses())
+                fallback = True
+            except WindowsError:
+                return [], True
         expected = os.path.normcase(os.path.realpath(self.caxa_path))
         pids, unverified = [], False
-        for row in csv.reader(output.splitlines()):
-            if len(row) <= 1 or row[0].casefold() != executable.casefold() or not row[1].isdigit():
-                continue
-            pid = int(row[1])
+        for pid in candidates:
             try:
                 handle = win32api.OpenProcess(0x1000, False, pid)
                 try:
@@ -121,7 +126,8 @@ class CAXAController:
                 finally:
                     handle.Close()
             except WindowsError:
-                unverified = True
+                if not fallback:
+                    unverified = True
                 continue
             if os.path.normcase(os.path.realpath(actual)) == expected:
                 pids.append(pid)
