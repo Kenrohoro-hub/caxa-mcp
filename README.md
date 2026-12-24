@@ -42,7 +42,7 @@
 
 > 原生 EXB 写入不是直接修改二进制文件，而是由 CAXA 官方 CRX 在独立数据库/工作副本中执行并通过 MCP 读回核验。第一次接入时请先调用 `caxa_status`，确认 `plugin_connected=true`、`state=ready`。
 
-> **当前候选源码**：MCP `1.7.0.dev0` / CRX `1.5`，仍为 `64` 个工具。改进批量转版校验、重复序号统计、打印回执恢复、标题栏版式核验和二维图元保护。下方远端便携包仍指向上一发布版本；新候选包不替换旧包。
+> **当前候选源码**：MCP `1.7.0.dev0` / CRX `1.5`，仍为 `64` 个工具。改进批量转版校验、重复序号统计、打印回执恢复、标题栏版式核验和二维图元保护。下方同时提供 1.5 候选包和上一版便携包；本轮尚未通过 A3/A4 整图打印实机验收。
 
 ## 📸 效果展示 (Showcase)
 
@@ -591,7 +591,9 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 ## Windows x64 便携包
 
-**当前升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-697c20a.zip`（服务 1.6.0.dev0、CRX 1.4、64 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
+**候选升级包**：[GitHub 预发布 v1.7.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.7.0.dev0) 提供 Windows x64 ZIP 和同名 `.sha256`。候选服务配套 CRX 1.5，保留 64 个工具；已实际解包验收。A3/A4 整图打印与增量续跑未通过本轮实机验收，不建议用它替换生产打印环境。详见 [CRX 候选验收记录](native/README.md)。
+
+**上一版升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-697c20a.zip`（CRX 1.4、64 个工具）及其校验文件仍可下载，不覆盖。
 
 完整解压到独立新目录，保留旧目录。运行新版 `run-app.cmd`，用输出替换原 `caxa` 启动项，保留本机自定义的图板路径并重连。保存手头图纸后，在 CAXA 2027 x64 模块管理器中卸载旧模块，加载新目录的 `crx/CaxaNativeControl.crx`。运行新版 `check-env.cmd`，核对服务版本、插件版本、`manifest_consistent=true` 和 `actions` 中的 `edit_bom_code`、`clear_fields`、`clear_bom`；不能只看工具总数。需要回退时恢复原启动项并重新加载旧目录的插件。
 
