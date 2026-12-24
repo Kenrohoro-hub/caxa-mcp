@@ -51,9 +51,9 @@ plots = ["pypdf==6.21.4", "pypdfium2==5.14.0", "reportlab==4.4.9", "charset-norm
 examples = ["matplotlib>=3.8.0"]
 
 [project.urls]
-Homepage = "https://github.com/phosugar/caxa-mcp"
-Repository = "https://github.com/phosugar/caxa-mcp"
-Issues = "https://github.com/phosugar/caxa-mcp/issues"
+Homepage = "https://github.com/Kenrohoro-hub/caxa-mcp"
+Repository = "https://github.com/Kenrohoro-hub/caxa-mcp"
+Issues = "https://github.com/Kenrohoro-hub/caxa-mcp/issues"
 
 [project.scripts]
 caxa-mcp = "caxa_mcp.server:main"
