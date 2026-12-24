@@ -591,7 +591,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 ## Windows x64 便携包
 
-**当前升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-171c2e1.zip`（服务 1.6.0.dev0、CRX 1.4、64 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
+**当前升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-697c20a.zip`（服务 1.6.0.dev0、CRX 1.4、64 个工具），同名 `.sha256` 可校验。已在独立解压目录验证 launcher、MCP stdio、PDF 组件、EXB/DXF 读取、装配统计和 Excel 导出；详见[解压验收记录]。旧版改号包仍保留，不覆盖。(native/README.md#便携包验收)。
 
 完整解压到独立新目录，保留旧目录。运行新版 `run-app.cmd`，用输出替换原 `caxa` 启动项，保留本机自定义的图板路径并重连。保存手头图纸后，在 CAXA 2027 x64 模块管理器中卸载旧模块，加载新目录的 `crx/CaxaNativeControl.crx`。运行新版 `check-env.cmd`，核对服务版本、插件版本、`manifest_consistent=true` 和 `actions` 中的 `edit_bom_code`、`clear_fields`、`clear_bom`；不能只看工具总数。需要回退时恢复原启动项并重新加载旧目录的插件。
 
