@@ -595,6 +595,13 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 **源码增量发布**：使用 `caxa_publish_plot_set` 时，只切换 `group_by_paper` 会核对原目录的 PDF 并按新布局复用。选印、装配范围以外及非递归扫描未覆盖的旧页列入 `out_of_scope`，只有当前完整扫描范围中缺少的旧页才列入 `removed`。两者都不会删除原件。续跑时沿用原参数重新预览，确认后再执行。未决回执只查询原请求。
 
+**打印接入和分批任务（源码版）**
+
+1. 调用 `caxa_status()` 查看 `print_session.next_action`。若需要加载插件，便携包可从 `bundled_crx` 取得随包模块路径。版本匹配只表示握手版本一致，不能证明加载的是同一份二进制文件。
+2. 如需切换工作图，调用 `caxa_launch(print_work_drawing="<已保存的 EXB 绝对路径>")`。仅在唯一图板和已连接 CRX 上切换，保留原图，不自动保存、关闭弹窗或更改自动加载设置。查看 `work_drawing_ready`，打印前再检查 `print_session`。
+3. 在 `caxa_publish_plot_set` 预览和执行中指定相同的 `max_prints`（1–128），限制本轮新打印页数。省略时一次执行到结束。返回 `paused` 时看 `printed_this_run`、`remaining_prints` 和 `next_file`。可停止在此处，下次使用原输出目录重新预览、确认，可调整额度。复用、恢复不占额度。仅 `batch_verified` 表示全套发布完成。
+4. 另一个客户端可用 `caxa_status(plot_output_folder="<输出目录绝对路径>")` 只读查询。`checkpoint_pages` 是已有断点的页码，不包含直接复用的旧版页面。`pending` 是未完成记录，不能据此重印。`manifest_found` 仅表示读到了交付清单，未重新验证 PDF。
+
 **上一版升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-697c20a.zip`（CRX 1.4、64 个工具）及其校验文件仍可下载，不覆盖。
 
 完整解压到独立新目录，保留旧目录。运行新版 `run-app.cmd`，用输出替换原 `caxa` 启动项，保留本机自定义的图板路径并重连。保存手头图纸后，在 CAXA 2027 x64 模块管理器中卸载旧模块，加载新目录的 `crx/CaxaNativeControl.crx`。运行新版 `check-env.cmd`，核对服务版本、插件版本、`manifest_consistent=true` 和 `actions` 中的 `edit_bom_code`、`clear_fields`、`clear_bom`；不能只看工具总数。需要回退时恢复原启动项并重新加载旧目录的插件。

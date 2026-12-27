@@ -462,13 +462,15 @@ def convert_exb_version(data: bytes, target_version: str) -> tuple[dict, bytes |
     return sheet_copy(data, f"VERSION\t{target}", design="convert_version_copy")
 
 
-def open_exb(file_path: str) -> dict:
+def open_exb(file_path: str, *, expected_pid: int | None = None) -> dict:
     """Ask the CRX document manager to open a known EXB path; never fall back to desktop input."""
     path = exb_workflow._exb_path(file_path).resolve(strict=True)
     if not path.is_file() or path.suffix.lower() != '.exb':
         raise ValueError(f'Not an existing EXB file: {path}')
     status = caxa_native_status()
-    if status['state'] != 'ready':
+    if expected_pid is not None and status.get('pid') != expected_pid:
+        receipt = {'state':'not_started','reason':'host_changed','request_id':None}
+    elif status['state'] != 'ready':
         receipt = {**status, 'request_id': None, 'execution': 'not_started'}
     elif 'open_exb' not in status.get('capabilities', []):
         receipt = {'state': 'not_started', 'reason': 'plugin_update_required',

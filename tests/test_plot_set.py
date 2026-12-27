@@ -44,6 +44,37 @@ class PlotSetTests(TestCase):
             return preview
         return plot_set.caxa_publish_plot_set(**args,preview_id=preview['preview_id'])
 
+    def test_pause_resume_and_limit_confirmation(self):
+        args=dict(folder_path=str(self.src),output_folder=str(self.root/'一'),max_prints=1)
+        publish=plot_set.caxa_publish_plot_set
+        for invalid in (0,129,True,1.5):
+            with self.assertRaises(ValueError):
+                publish(**dict(args,max_prints=invalid))
+        preview=publish(**args)
+        with self.assertRaisesRegex(ValueError,'预览已过期'):
+            publish(**dict(args,max_prints=2),preview_id=preview['preview_id'])
+        self.assertFalse(self.calls)
+        paused=publish(**args,preview_id=preview['preview_id'])
+        self.assertEqual((paused['state'],paused['printed_this_run'],paused['remaining_prints']),('paused',1,2))
+        self.assertFalse(paused['published'])
+        self.assertFalse((self.root/'一').exists())
+        self.assertEqual(paused['next_file'],'X-2.exb')
+        with patch.object(native,'caxa_native_status',side_effect=AssertionError), \
+                patch.object(plot_set,'_desktop_operation',side_effect=AssertionError):
+            progress=plot_set.plot_progress(args['output_folder'])
+        self.assertEqual(progress['checkpoint_pages'],[1])
+        self.assertFalse(progress['pending'])
+        args['max_prints']=2
+        preview=publish(**args)
+        self.assertEqual(preview['print_count'],2)
+        done=publish(**args,preview_id=preview['preview_id'])
+        self.assertEqual((done['state'],done['printed_this_run'],done['completed_pages']),('batch_verified',2,3))
+        self.assertEqual(self.calls,[b'31',b'32',b'310'])
+        self.assertFalse(Path(paused['checkpoint_folder']).exists())
+        progress=plot_set.plot_progress(args['output_folder'])
+        self.assertEqual((progress['state'],progress['page_count']),('manifest_found',3))
+        self.assertFalse(progress['pdfs_verified'])
+
     def test_regroup_without_printing_both_directions(self):
         self.run_job()
         for prev, out, grouped in [('一','二',False),('二','三',True)]:
@@ -180,7 +211,9 @@ class PlotSetTests(TestCase):
 
     def test_unknown_never_requeues(self):
         self.fail='outcome_unknown'
-        self.run_job()
+        failed=self.run_job()
+        progress=plot_set.plot_progress(str(self.root/'一'))
+        self.assertEqual(progress['pending'],[dict(page=2,request_id=failed['receipt']['request_id'])])
         with patch.object(native,'caxa_native_status',return_value={'state':'unknown_request'}) as status:
             result=self.run_job()
         self.assertEqual(result['state'],'receipt_required')

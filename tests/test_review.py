@@ -10,6 +10,28 @@ from caxa_mcp import __version__, design, exb_workflow as exb, health, locator, 
 
 
 class HealthTests(TestCase):
+    def test_print_work_drawing_requires_same_host_and_rechecks_window(self):
+        from caxa_mcp import server
+        with TemporaryDirectory() as tmp, patch.object(server,'controller') as controller, \
+                patch.object(server.native,'caxa_native_status') as status, \
+                patch.object(server.native,'print_blocker') as blocker, patch.object(server.native,'_submit') as submit:
+            path=Path(tmp).resolve()/'工作.exb'
+            path.write_bytes(b'sample')
+            controller.launch.return_value=controller.get_status.return_value={'pids':[11]}
+            ready=dict(pid=11,state='ready',capabilities=['open_exb'])
+            status.return_value=ready
+            blocker.return_value=('print_dialog_active','弹窗')
+            self.assertEqual(server.caxa_launch(str(path))['reason'],'print_dialog_active')
+            blocker.return_value=None
+            status.side_effect=[ready,dict(ready,pid=12)]
+            self.assertEqual(server.caxa_launch(str(path))['reason'],'host_changed')
+            submit.assert_not_called()
+            status.side_effect=None
+            submit.return_value=dict(state='opened',document_path=str(path),already_open=False)
+            blocker.side_effect=[('print_document_unsaved','未保存'),None]
+            self.assertTrue(server.caxa_launch(str(path))['work_drawing_ready'])
+            submit.assert_called_once()
+
     def test_offline_and_old_plugin(self):
         host = {'installed': True}
         crx = {'state':'ready','plugin_connected':True,'capabilities':['open_exb','inspect_copy']}
@@ -27,6 +49,7 @@ class HealthTests(TestCase):
         with patch.object(health,'_packages',return_value={'ezexb':None}):
             result=health.status({}, {'state':'host_not_running'}, [])
         self.assertTrue(result['actions']['offline_dxf']['available'])
+        self.assertEqual(result['print_session']['next_action'],'launch_caxa')
         self.assertFalse(result['actions']['offline_exb']['available'])
         self.assertFalse(result['information_component']['enabled'])
 

@@ -6,7 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from pydantic import StrictBool
+from pydantic import StrictBool, StrictInt
 
 from . import batch, exb_workflow as exb, native, plot_pdf as plot
 from .caxa_controller import _desktop_operation
@@ -109,6 +109,51 @@ def _checkpoint(row):
     return _data({k:row[k] for k in ('file','source_revision','request_id','pdf_revision')})
 
 
+def _job_folder(output):
+    return output.with_name('.caxa-plot-'+exb._revision(str(output).casefold().encode())[:24])
+
+
+def plot_progress(output_folder):
+    """Read a snapshot without acquiring the printer mutex or contacting the driver."""
+    output = plot._folder(Path(output_folder).expanduser())
+    job = _job_folder(output)
+    if output.exists():
+        if not (output/'plots.json').exists():
+            return dict(state='no_manifest')
+        rows, revision, _ = _previous(output)
+        return dict(state='manifest_found', page_count=len(rows), manifest_revision=revision,
+                    pdfs_verified=False, checkpoint_folder_present=job.exists())
+    if not job.exists():
+        return dict(state='no_checkpoint')
+    plot._folder(job)
+    try:
+        journal = _read(job/'job.json',4096)
+        header = json.loads(journal)
+        plan = header.get('plan') if isinstance(header,dict) else None
+        if not isinstance(plan,str) or not re.fullmatch('[0-9a-f]{64}',plan):
+            raise ValueError('无效的出图断点。')
+        pages, pending = [], []
+        for i in range(128):
+            marker = job/f'{i}.pending'
+            if not marker.exists():
+                continue
+            key = native._key(_read(marker,64).decode('ascii'))
+            record = job/f'{i}.json'
+            if record.exists():
+                row = json.loads(_read(record,4096))
+                if not isinstance(row,dict) or row.get('request_id') != key or not (job/f'{i}.pdf').is_file():
+                    raise ValueError('断点材料不完整，请按原参数重新预览核验。')
+                pages.append(i+1)
+            else:
+                pending.append(dict(page=i+1,request_id=key))
+        if output.exists() or journal != _read(job/'job.json',4096):
+            return dict(state='refresh_required')
+    except FileNotFoundError:
+        return dict(state='refresh_required')
+    return dict(state='checkpoint_snapshot',checkpoint_pages=pages,checkpoint_count=len(pages),
+                pending=pending,pdfs_verified=False)
+
+
 def _remove_owned(path, expected):
     if _read(path,len(expected))!=expected:
         raise ValueError('断点文件已改变，保留现场。')
@@ -136,16 +181,21 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                           group_by_paper: StrictBool = True, book_by_paper: StrictBool = True,
                           book_name: str | None = '全套图纸.pdf', changes_book: StrictBool = True,
                           order: Literal['natural','input','number','assembly'] = 'natural',
-                          root_number: str | None = None, preview_id: str | None = None) -> dict:
+                          root_number: str | None = None, preview_id: str | None = None,
+                          max_prints: StrictInt | None = None) -> dict:
     """增量打印并发布到全新目录。previous_folder 指向本工具前次完整结果；缺页补印，旧图册不覆盖。
 
     默认文件名自然排序、按幅面分组分册、总册和变更册。input 沿用 files 顺序；number 按原生图号；
     assembly 需给 root_number，仅取根装配可确认的引用，缺件须先处理。预览后原参数加 preview_id。
     中断后先原参数重新预览，复用已核验断点，回执未知只查询。需空闲的中文图板与配套 CRX。
+    max_prints 限制本轮新打印页数，复用页不占额度。paused 表示已保留断点且未发布；
+    继续时重新预览并确认，可调整额度。仅 batch_verified 表示全套交付完成。
     """
+    if max_prints is not None and (type(max_prints) is not int or not 1 <= max_prints <= 128):
+        raise ValueError('max_prints 应为 1 到 128 的整数。')
     root, output = batch._folders(folder_path,output_folder)
     plot._folder(output)
-    job = output.with_name('.caxa-plot-'+exb._revision(str(output).casefold().encode())[:24])
+    job = _job_folder(output)
     with _desktop_operation():
         pending = _pending(job)
         if 'state' in pending:
@@ -234,6 +284,9 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                                                 pages=legacy['changed_pages']))
             plan_id = exb._revision(_data(legacy))
         _resume(job,plan_id,rows,pending,selected)
+        # The limit binds this confirmation, not the durable job across calls.
+        if max_prints is not None:
+            plan['max_prints'] = max_prints
         key = exb._revision(_data(plan))
         count = sum(row['action'] not in ('reuse','resume','recover') for row in rows)
         plan.update(checkpoint_folder=str(job),print_count=count,reuse_count=len(rows)-count)
@@ -255,6 +308,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
             _write(job/'job.json',_data({'plan':plan_id}))
         with TemporaryDirectory(prefix='caxa-plots-') as tmp:
             temp = Path(tmp).resolve(strict=True)
+            printed = 0
             for i,row in enumerate(rows):
                 target = temp/f'{i}.pdf'
                 if row['action']=='resume':
@@ -264,6 +318,11 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                 elif row['action']=='reuse':
                     data = _reuse(previous_folder,row,previous_group)
                 else:
+                    if max_prints is not None and printed >= max_prints:
+                        unchanged()
+                        return dict(plan,state='paused',published=False,completed_pages=i,
+                                    printed_this_run=printed,remaining_prints=count-printed,
+                                    next_file=row['file'],next_action='preview_again')
                     src = batch._read_unchanged(selected[row['file']],row['source_revision'])
                     marker = job/f'{i}.pending'
                     if 'retry_unsubmitted' in row:
@@ -272,8 +331,9 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                     if failure:
                         if native.plot_not_submitted(failure['receipt']) and marker.is_file() and failure['receipt'].get('request_id'):
                             _remove_owned(marker,native._key(failure['receipt']['request_id']).encode('ascii'))
-                        return {**plan,**failure,'completed_pages':i}
+                        return {**plan,**failure,'completed_pages':i,'printed_this_run':printed}
                     data = _read(target)
+                    printed += 1
                 if exb._revision(data) != row['pdf_revision']:
                     raise ValueError('断点或源 PDF 内容变化。')
                 if not target.exists():
@@ -346,7 +406,8 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
             plan.pop('checkpoint_folder')
         except (ValueError,OSError):
             plan['cleanup_pending']=str(job)
-        return dict(plan,state='batch_verified',published=True,manifest=str(output/'plots.json'))
+        return dict(plan,state='batch_verified',published=True,manifest=str(output/'plots.json'),
+                    completed_pages=len(rows),printed_this_run=printed,remaining_prints=0)
 
 
 def caxa_review_pdf(file_path: str, compare_path: str | None = None, pages: list[int] | None = None,

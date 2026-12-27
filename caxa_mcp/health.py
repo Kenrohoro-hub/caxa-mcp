@@ -106,6 +106,18 @@ def status(host, crx, names):
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],
                                     'reason': excel.get('reason') or actions['offline_exb']['reason']}
-    return {**host, 'service': service, 'crx': crx, 'packages': packages, 'excel': excel, 'profile_pdf': pdf, 'plot_pdf': plot,
+    module = root / 'crx' / 'CaxaNativeControl.crx'
+    printing = actions['batch_print_pdf']
+    step = 'ready' if printing['available'] else {
+        'host_not_running':'launch_caxa', 'plugin_not_connected':'load_crx',
+        'print_document_missing':'open_saved_work_drawing',
+        'print_document_unsaved':'switch_to_saved_work_drawing',
+        'print_dialog_active':'resolve_dialog',
+        'host_not_unique_or_unverified':'verify_host',
+    }.get(printing.get('code',crx['state']),'check_requirements')
+    session = dict(next_action=step,reason=printing['reason'],
+                   bundled_crx=str(module) if module.is_file() else None,
+                   version_matches=crx.get('plugin_version')==service['expected_crx'] if crx.get('plugin_connected') else None)
+    return {**host, 'service': service, 'crx': crx, 'print_session':session, 'packages': packages, 'excel': excel, 'profile_pdf': pdf, 'plot_pdf': plot,
             'information_component': _info_component(), 'actions': actions,
             'scope': '仅检查运行环境及已连接插件声明的能力，不代表图纸通过校验或 Excel、PDF 已实际导出。'}

@@ -20,7 +20,7 @@ if not __package__:
 
 from caxa_mcp import __version__, health, assembly, batch, bom_excel, delivery, design, drawing_set, engineering, geometry, dxf_workflow, exb_workflow, native, native_drawing, native_parts, part_series, papers, plot_pdf, plot_set, project_diff, reports, requirements, renumber, review, locator, sheets, templates, title_excel, version_convert
 from caxa_mcp.cad_engine import CADEngine
-from caxa_mcp.caxa_controller import CAXAController
+from caxa_mcp.caxa_controller import CAXAController, _desktop_operation
 
 # Initialize FastMCP Server
 mcp = FastMCP("caxa-cad-server")
@@ -102,20 +102,50 @@ def _get_or_create_engine() -> CADEngine:
 
 
 @mcp.tool()
-async def caxa_status() -> dict[str, Any]:
+async def caxa_status(plot_output_folder: Optional[str] = None) -> dict[str, Any]:
     """
     Check CAXA CAD installation and process status on the host machine.
     Reports this service version, tool count, paths, dependencies and actual CRX capabilities. No launch.
+    仅查增量任务进度时传 plot_output_folder（目标目录绝对路径），只读断点及清单，
+    不等待打印锁，不验证 PDF。pending 仅表示存在未完成记录，不可据此重发。
     """
+    if plot_output_folder is not None:
+        return {'plot_progress': plot_set.plot_progress(plot_output_folder)}
     return health.status(controller.get_status(), native.caxa_native_status(), await mcp.list_tools())
 
 
 @mcp.tool()
-def caxa_launch() -> Dict[str, Any]:
+def caxa_launch(print_work_drawing: Optional[str] = None) -> Dict[str, Any]:
     """
     Launch CAXA CAD if not running, or bring its window to the foreground.
+    可传已保存的 EXB 工作图绝对路径供打印前切换。仅通过已连接的 CRX 打开，不保存或关闭当前图。
+    未连接时不重发；用 caxa_status 查看 print_session。不会更改自动加载设置。
     """
-    return controller.launch()
+    if print_work_drawing is None:
+        return controller.launch()
+    path = Path(print_work_drawing)
+    if not path.is_absolute() or path.suffix.lower() != '.exb' or not path.is_file():
+        raise ValueError('请指定已保存的 EXB 工作图绝对路径。')
+    with _desktop_operation():
+        host = controller.launch()
+        crx = native.caxa_native_status()
+        pid = crx.get('pid')
+        if crx['state'] != 'ready' or not pid or host.get('pids') != [pid]:
+            return dict(host,work_drawing_ready=False,crx=crx,
+                        reason=crx['state'] if crx['state']!='ready' else 'host_changed')
+        blocker = native.print_blocker(pid)
+        if blocker and blocker[0] not in ('print_document_missing','print_document_unsaved'):
+            return dict(host,work_drawing_ready=False,reason=blocker[0],message=blocker[1])
+        opened = native.open_exb(str(path),expected_pid=pid)
+        result = dict(controller.get_status(),work_drawing=opened,work_drawing_ready=False)
+        if not opened['success']:
+            return dict(result,reason=opened.get('reason',opened['state']))
+        if result['pids'] != [pid]:
+            return dict(result,reason='host_changed')
+        blocker = native.print_blocker(pid)
+        if blocker:
+            return dict(result,reason=blocker[0],message=blocker[1])
+        return dict(result,work_drawing_ready=True)
 
 
 @mcp.tool()
