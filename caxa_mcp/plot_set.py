@@ -36,18 +36,21 @@ def _write(path, data):
 
 def _previous(base):
     if base is None:
-        return {},None
+        return {},None,False
     root = plot._folder(Path(base))
     raw = _read(root/'plots.json', 4*1024*1024)
     report = json.loads(raw)
     if not isinstance(report,dict) or report.get('format') != 'caxa-plots-1' or not isinstance(report.get('drawings'),list):
         raise ValueError('需要上次完整出图目录，包含 plots.json。')
+    group = report.get('settings', {}).get('group_by_paper')
+    if type(group) is not bool:
+        raise ValueError('上次出图清单缺少有效的分目录设置。')
     rows = {}
     for row in report['drawings']:
         if not isinstance(row,dict) or not isinstance(row.get('file'),str) or row['file'] in rows:
             raise ValueError('上次出图清单无效或文件重复。')
         rows[row['file']] = row
-    return rows,exb._revision(raw)
+    return rows,exb._revision(raw),group
 
 
 def _pending(job):
@@ -69,7 +72,7 @@ def _pending(job):
 
 
 def _release_native(row, original, pdf):
-    native.release_plot_result(row['request_id'], original, pdf)
+    native.release_plot_result(row['request_id'], original, pdf, resume_cleanup=row.get('action')=='resume')
 
 
 def _recover(receipt, row, original):
@@ -179,17 +182,20 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
         runtime = plot.runtime_status()
         if not runtime['available']:
             return dict(state='batch_blocked',reason=runtime['reason'],published=False)
-        old, prior = _previous(previous_folder)
+        old, prior, previous_group = _previous(previous_folder)
         settings = {k:plan[k] for k in ('driver','output_graphics','mapping','group_by_paper')}
         settings['profile'] = '2027-cn-extents-fit-v1'
+        # Keep the v1 manifest format, but match the old directory layout independently.
+        previous_settings = dict(settings, group_by_paper=previous_group)
         dirty = []
         for i,row in enumerate(rows):
             row['identity'] = exb._revision(_data([settings,row['source_revision'],row['paper_mm'],row['orientation']]))
             prev = old.get(row['file'])
-            if prev and prev.get('identity') == row['identity'] and prev.get('source_revision') == row['source_revision']:
+            expected = exb._revision(_data([previous_settings,row['source_revision'],row['paper_mm'],row['orientation']]))
+            if prev and prev.get('identity') == expected and prev.get('source_revision') == row['source_revision']:
                 row['pdf_revision'] = prev['pdf_revision']
                 try:
-                    _reuse(previous_folder,row,group_by_paper)
+                    _reuse(previous_folder,row,previous_group)
                     row['action'] = 'reuse'
                 except FileNotFoundError:
                     row.pop('pdf_revision')
@@ -197,7 +203,13 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
             else:
                 row['action'] = 'changed' if prev else 'added'
                 dirty.append(i+1)
-        plan.update(removed=sorted(old.keys()-selected.keys()),previous_revision=prior,order=order,root_number=root_number,
+        # Only a full scan can establish absence. A nonrecursive scan cannot see subfolders.
+        omitted = old.keys()-selected.keys()
+        removed = sorted(name for name in omitted if requested_files is None and order != 'assembly'
+                         and (recursive or '/' not in name))
+        if omitted.difference(removed):
+            plan['out_of_scope'] = sorted(omitted.difference(removed))
+        plan.update(removed=removed,previous_revision=prior,order=order,root_number=root_number,
                     changes_book=changes_book,previous_folder=previous_folder,changed_pages=dirty,
                     selection_scope='assembly' if order == 'assembly' else 'folder' if requested_files is None else 'explicit')
         if changes_book and dirty and prior:
@@ -206,6 +218,21 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                 raise ValueError('变更册文件名冲突。')
             books.append(dict(paper=None,output_path=str(target),pages=dirty))
         plan_id = exb._revision(_data(plan))
+        if job.exists() and _read(job/'job.json',4096) != _data({'plan':plan_id}):
+            # Reconstruct the old plan only for an exact match with a pre-upgrade journal.
+            legacy = dict(plan, removed=sorted(omitted))
+            legacy.pop('out_of_scope',None)
+            if prior and previous_group != group_by_paper:
+                legacy['drawings'] = [dict(r) for r in rows]
+                for r in legacy['drawings']:
+                    r.pop('pdf_revision',None)
+                    r['action'] = 'changed' if r['file'] in old else 'added'
+                legacy['changed_pages'] = list(range(1,len(rows)+1))
+                if changes_book:
+                    legacy['books'] = books[:-1] if dirty else list(books)
+                    legacy['books'].append(dict(paper=None,output_path=str(output/'本次变更图纸.pdf'),
+                                                pages=legacy['changed_pages']))
+            plan_id = exb._revision(_data(legacy))
         _resume(job,plan_id,rows,pending,selected)
         key = exb._revision(_data(plan))
         count = sum(row['action'] not in ('reuse','resume','recover') for row in rows)
@@ -235,7 +262,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                 elif row['action']=='recover':
                     data=_recover(pending[i],row,batch._read_unchanged(selected[row['file']],row['source_revision']))
                 elif row['action']=='reuse':
-                    data = _reuse(previous_folder,row,group_by_paper)
+                    data = _reuse(previous_folder,row,previous_group)
                 else:
                     src = batch._read_unchanged(selected[row['file']],row['source_revision'])
                     marker = job/f'{i}.pending'
@@ -262,8 +289,20 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                     elif _read(job/target.name)!=data:
                         raise ValueError('断点中存在不同版本的页面。')
                     _write(job/f'{i}.json',_checkpoint(row))
+                if row['action'] != 'reuse':
+                    # A client can exit after committing the checkpoint but before releasing its print marker.
                     try:
-                        _release_native(row,batch._read_unchanged(selected[row['file']],row['source_revision']),data)
+                        original = batch._read_unchanged(selected[row['file']],row['source_revision'])
+                        if row['action'] == 'resume':
+                            marker = native._print_marker(original)
+                            if not marker.exists():
+                                continue
+                            if marker.resolve(strict=True) != marker or marker.stat().st_nlink != 1 or marker.stat().st_size > 64:
+                                raise ValueError('打印标记异常，保留现场。')
+                            _, key, checkpointed = native._read_print_marker(marker)
+                            if not checkpointed or key != row['request_id']:
+                                continue
+                        _release_native(row,original,data)
                     except (OSError,ValueError):
                         row['native_cleanup_pending']=row['request_id']
             plot._verify(temp,rows,books,runtime['executable'])
@@ -280,7 +319,8 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                             raise ValueError('临时 PDF 已变化。')
                         _write(folder/Path(item['output_path']).relative_to(output),data)
                 _write(folder/'plots.json',_data(dict(format='caxa-plots-1',settings=settings,drawings=rows,books=books,
-                                                      removed=plan['removed'],changed_pages=dirty)))
+                                                      removed=removed,out_of_scope=plan.get('out_of_scope',[]),
+                                                      selection_scope=plan['selection_scope'],changed_pages=dirty)))
                 unchanged()
                 plot._available(output)
                 folder.rename(output)
@@ -289,6 +329,8 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
             plot._folder(job)
             for i,row in enumerate(rows):
                 if row['action']=='reuse':
+                    if 'retry_unsubmitted' in row:
+                        _remove_owned(job/f'{i}.pending',row['retry_unsubmitted'].encode('ascii'))
                     continue
                 record=job/f'{i}.json'
                 if _read(record,4096)!=_checkpoint(row):

@@ -98,6 +98,11 @@ def status(host, crx, names):
     add('publish_plot_set','plot_original_guard','inspect_paper_copy','plot_pdf_copy','plot_recovery_v2')
     if actions['publish_plot_set']['available'] and not plot['available']:
         actions['publish_plot_set']=plot
+    if crx.get('pid') and actions['batch_print_pdf']['available']:
+        blocker = plot_pdf.native.print_blocker(crx['pid'])
+        if blocker:
+            for action in ('batch_print_pdf', 'publish_plot_set'):
+                actions[action] = dict(available=False, reason=blocker[1], code=blocker[0])
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],
                                     'reason': excel.get('reason') or actions['offline_exb']['reason']}

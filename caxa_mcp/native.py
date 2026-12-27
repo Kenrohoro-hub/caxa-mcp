@@ -13,6 +13,7 @@ import win32pipe
 from mcp.server.fastmcp import FastMCP
 
 from . import exb_workflow
+from .plot_picker import print_blocker
 from .caxa_controller import CAXAController
 
 mcp = FastMCP("caxa-native")
@@ -274,17 +275,28 @@ def read_plot_result(receipt, original):
     return _plot_file(result)
 
 
-def release_plot_result(key, original, pdf):
+def release_plot_result(key, original, pdf, *, resume_cleanup=False):
     src, result = _print_paths(key)
     folder, saved = src.parent, result.parent
     if folder.exists():
-        if (folder.resolve(strict=True) != folder or set(folder.iterdir()) != {src, saved}
-                or saved.resolve(strict=True) != saved or set(saved.iterdir()) != {result}
-                or _plot_file(src) != original or _plot_file(result) != pdf):
+        if folder.resolve(strict=True) != folder:
+            raise ValueError('原生暂存目录被重定向。')
+        entries = set(folder.iterdir())
+        if saved in entries and saved.resolve(strict=True) != saved:
+            raise ValueError('打印输出目录被重定向。')
+        outputs = set(saved.iterdir()) if saved in entries else set()
+        # Only a verified checkpoint may finish a previously interrupted deletion, in order.
+        complete = entries == {src, saved} and outputs == {result}
+        partial = resume_cleanup and not outputs and entries in ({src, saved}, {saved}, set())
+        if (not (complete or partial) or (src in entries and _plot_file(src) != original)
+                or (result in outputs and _plot_file(result) != pdf)):
             raise ValueError('原生暂存材料发生变化或出现未知文件，保留现场。')
-        result.unlink()
-        src.unlink()
-        saved.rmdir()
+        if result in outputs:
+            result.unlink()
+        if src in entries:
+            src.unlink()
+        if saved in entries:
+            saved.rmdir()
         folder.rmdir()
     if _print_marker(original).exists():
         _remove_print_marker(original, key)
@@ -366,6 +378,9 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
         unresolved=pending_print(data)
         if unresolved:
             return unresolved,None
+        blocker = print_blocker(status['pid'])
+        if blocker:
+            return dict(state='not_started', submitted=False, reason=blocker[0], message=blocker[1]), None
     key = uuid4().hex
     folder = Path(win32api.GetTempPath()).resolve(strict=True) / ('caxa-sheet-' + key)
     printing = op == 'plot_pdf_copy'

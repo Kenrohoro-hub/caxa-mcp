@@ -44,6 +44,32 @@ class PlotSetTests(TestCase):
             return preview
         return plot_set.caxa_publish_plot_set(**args,preview_id=preview['preview_id'])
 
+    def test_regroup_without_printing_both_directions(self):
+        self.run_job()
+        for prev, out, grouped in [('一','二',False),('二','三',True)]:
+            args = dict(folder_path=str(self.src), output_folder=str(self.root/out),
+                        previous_folder=str(self.root/prev),group_by_paper=grouped)
+            preview = plot_set.caxa_publish_plot_set(**args)
+            self.assertEqual((preview['print_count'],preview['reuse_count'],preview['changed_pages']), (0,3,[]))
+            result = plot_set.caxa_publish_plot_set(**args,preview_id=preview['preview_id'])
+            self.assertTrue(result['published'])
+            folder = self.root/out/'A3' if grouped else self.root/out
+            self.assertEqual((folder/'X-1.pdf').read_bytes(),b'plot31')
+        self.assertEqual(len(self.calls),3)
+
+    def test_partial_selection_and_full_removal(self):
+        self.run_job()
+        args = dict(folder_path=str(self.src), output_folder=str(self.root/'二'),
+                    previous_folder=str(self.root/'一'), files=['X-1.exb'])
+        preview = plot_set.caxa_publish_plot_set(**args)
+        result = plot_set.caxa_publish_plot_set(**args,preview_id=preview['preview_id'])
+        manifest = json.loads(Path(result['manifest']).read_text(encoding='utf-8'))
+        for report in (preview,result,manifest):
+            self.assertEqual(report['removed'],[])
+            self.assertEqual(set(report['out_of_scope']),{'X-2.exb','X-10.exb'})
+        (self.src/'X-2.exb').unlink()
+        self.assertEqual(self.run_job('三','一',False)['removed'],['X-2.exb'])
+
     def test_incremental_missing_and_tampering(self):
         result=self.run_job()
         self.assertTrue(result['published'])
@@ -79,6 +105,65 @@ class PlotSetTests(TestCase):
                     with self.assertRaisesRegex(ValueError, '图纸或上次清单'):
                         plot_set.caxa_publish_plot_set(**args, preview_id=preview['preview_id'])
                     self.assertFalse(Path(args['output_folder']).exists())
+
+    def test_interruption_after_checkpoint_does_not_reprint(self):
+        with patch.object(native.win32api,'GetTempPath',return_value=str(self.root)):
+            with patch.object(plot_set,'_release_native',side_effect=SystemExit) as release, self.assertRaises(SystemExit):
+                self.run_job()
+            self.assertEqual(self.calls,[b'31'])
+            self.assertFalse((self.root/'一').exists())
+            row, original, pdf = release.call_args.args
+            marker = native._print_marker(original)
+            marker.write_bytes(native._print_marker_payload(1,row['request_id'],True))
+            result=self.run_job()
+            self.assertFalse(marker.exists())
+        self.assertEqual(result['drawings'][0]['action'],'resume')
+        self.assertEqual(self.calls,[b'31',b'32',b'310'])
+        self.assertTrue(result['published'])
+
+    def test_pre_upgrade_subset_journal_matches_only_original_plan(self):
+        self.run_job()
+        args = dict(folder_path=str(self.src),output_folder=str(self.root/'二'),
+                    files=['X-1.exb'],previous_folder=str(self.root/'一'),group_by_paper=False)
+        preview = plot_set.caxa_publish_plot_set(**args)
+        job = Path(preview['checkpoint_folder'])
+        legacy = {k:v for k,v in preview.items() if k not in
+                  ('preview_id','state','checkpoint_folder','print_count','reuse_count','out_of_scope')}
+        legacy['removed'] = preview['out_of_scope']
+        legacy['changed_pages'] = [1]
+        legacy['drawings'][0].pop('pdf_revision')
+        legacy['drawings'][0]['action'] = 'changed'
+        legacy['books'].append(dict(paper=None,pages=[1],output_path=str(self.root/'二'/'本次变更图纸.pdf')))
+        job.mkdir()
+        (job/'job.json').write_bytes(plot_set._data({'plan':plot_set.exb._revision(plot_set._data(legacy))}))
+        with self.assertRaises(ValueError):
+            plot_set.caxa_publish_plot_set(**args,book_name='其他.pdf')
+        key = uuid4().hex
+        (job/'0.pending').write_bytes(key.encode('ascii'))
+        with patch.object(native,'caxa_native_status',return_value=dict(state='failed',submitted=False,request_id=key)):
+            plan = plot_set.caxa_publish_plot_set(**args)
+            result = plot_set.caxa_publish_plot_set(**args,preview_id=plan['preview_id'])
+        self.assertNotIn('cleanup_pending',result)
+        self.assertTrue(result['published'])
+        self.assertEqual(len(self.calls),3)
+        self.assertFalse(job.exists())
+
+    def test_partial_cleanup_requires_verified_resume_and_preserves_unknown_files(self):
+        with patch.object(native.win32api,'GetTempPath',return_value=str(self.root)):
+            key=uuid4().hex
+            src,pdf=native._print_paths(key)
+            pdf.parent.mkdir(parents=True)
+            src.write_bytes(b'original')
+            with self.assertRaises(ValueError):
+                native.release_plot_result(key,b'original',b'pdf')
+            other=pdf.parent/'memo'
+            other.write_bytes(b'keep')
+            with self.assertRaises(ValueError):
+                native.release_plot_result(key,b'original',b'pdf',resume_cleanup=True)
+            self.assertEqual(other.read_bytes(),b'keep')
+            other.unlink()
+            native.release_plot_result(key,b'original',b'pdf',resume_cleanup=True)
+            self.assertFalse(src.parent.exists())
 
     def test_known_failure_can_resume(self):
         self.fail='failed'

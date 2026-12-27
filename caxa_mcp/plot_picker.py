@@ -13,6 +13,26 @@ import win32process as process
 _EN_CHANGE = 0x0300
 
 
+def print_blocker(pid):
+    """Read-only preflight. The CRX still verifies the actual document at submission."""
+    from .caxa_controller import CAXAController
+    try:
+        frame = CAXAController().find_main_window([pid])
+        if not frame:
+            return 'print_window_missing', '请显示目标图板的主窗口。'
+        if not gui.IsWindowEnabled(frame) or ctypes.windll.user32.GetLastActivePopup(ctypes.c_void_p(frame)) != frame:
+            return 'print_dialog_active', '图板有活动弹窗，请先处理弹窗。'
+        mdi = gui.FindWindowEx(frame, 0, 'MDIClient', None)
+        child = mdi and gui.SendMessageTimeout(mdi, con.WM_MDIGETACTIVE, 0, 0, con.SMTO_ABORTIFHUNG, 1500)[1]
+        title = child and gui.GetWindowText(child)
+        if not title:
+            return 'print_document_missing', '请先打开一张已保存的工作图。'
+        if '*' in title:
+            return 'print_document_unsaved', '当前图有未保存标记，可切换到已保存的工作图，保留当前修改。'
+    except (pywintypes.error, OSError):
+        return 'print_window_unverified', '无法确认图板窗口状态，请检查图板是否响应。'
+
+
 def _text(edit):
     # GetWindowText on another process can return the *initial* filename even
     # after WM_SETTEXT. Read the edit itself and bound all cross-process calls.

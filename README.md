@@ -42,7 +42,7 @@
 
 > 原生 EXB 写入不是直接修改二进制文件，而是由 CAXA 官方 CRX 在独立数据库/工作副本中执行并通过 MCP 读回核验。第一次接入时请先调用 `caxa_status`，确认 `plugin_connected=true`、`state=ready`。
 
-> **当前候选源码**：MCP `1.7.0.dev0` / CRX `1.5`，仍为 `64` 个工具。改进批量转版校验、重复序号统计、打印回执恢复、标题栏版式核验和二维图元保护。下方同时提供 1.5 候选包和上一版便携包；本轮尚未通过 A3/A4 整图打印实机验收。
+> **当前候选源码**：MCP `1.7.0.dev0` / CRX `1.5`，仍为 `64` 个工具。候选包已通过 A3/A4 横竖版整图、按幅面合订和增量打印实测。后续源码增加打印窗口预检和断点清理恢复，尚未重新打包。详见[验收记录](native/README.md)。
 
 ## 📸 效果展示 (Showcase)
 
@@ -591,7 +591,9 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 ## Windows x64 便携包
 
-**候选升级包**：[GitHub 预发布 v1.7.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.7.0.dev0) 提供 Windows x64 ZIP 和同名 `.sha256`。候选服务配套 CRX 1.5，保留 64 个工具；已实际解包验收。A3/A4 整图打印与增量续跑未通过本轮实机验收，不建议用它替换生产打印环境。详见 [CRX 候选验收记录](native/README.md)。
+**候选升级包**：[GitHub 预发布 v1.7.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.7.0.dev0) 提供 Windows x64 ZIP 和同名 `.sha256`。候选包对应 `c897424`，配套 CRX 1.5。详见 [CRX 候选验收记录](native/README.md)。
+
+**源码增量发布**：使用 `caxa_publish_plot_set` 时，只切换 `group_by_paper` 会核对原目录的 PDF 并按新布局复用。选印、装配范围以外及非递归扫描未覆盖的旧页列入 `out_of_scope`，只有当前完整扫描范围中缺少的旧页才列入 `removed`。两者都不会删除原件。续跑时沿用原参数重新预览，确认后再执行。未决回执只查询原请求。
 
 **上一版升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-697c20a.zip`（CRX 1.4、64 个工具）及其校验文件仍可下载，不覆盖。
 

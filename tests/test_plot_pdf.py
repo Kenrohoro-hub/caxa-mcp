@@ -460,7 +460,34 @@ for i in range(3):
             self.assertTrue(all((folder/f'book-{i}.pdf').is_file() for i in range(2)))
 
 class ReceiptTests(TestCase):
-    def test_ordinary_plot_requires_guard_and_does_not_repeat_unknown(self):
+    def test_print_window_preflight(self):
+        with patch('caxa_mcp.caxa_controller.CAXAController') as controller, patch.object(plot_picker,'gui') as gui, \
+                patch.object(plot_picker.ctypes,'windll') as dll:
+            controller.return_value.find_main_window.return_value=11
+            gui.IsWindowEnabled.return_value=True
+            dll.user32.GetLastActivePopup.return_value=11
+            gui.SendMessageTimeout.return_value=(1,22)
+            gui.GetWindowText.return_value='test.exb*'
+            self.assertEqual(native.print_blocker(1)[0],'print_document_unsaved')
+            gui.GetWindowText.return_value='test.exb'
+            self.assertIsNone(native.print_blocker(1))
+            gui.SendMessageTimeout.return_value=(1,0)
+            self.assertEqual(native.print_blocker(1)[0],'print_document_missing')
+            gui.IsWindowEnabled.return_value=False
+            self.assertEqual(native.print_blocker(1)[0],'print_dialog_active')
+
+    def test_unsaved_before_checkpoint(self):
+        ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy','plot_original_guard','plot_recovery_v2'])
+        with patch.object(native,'caxa_native_status',return_value=ready), patch.object(native,'pending_print',return_value=None), \
+                patch.object(native,'print_blocker',return_value=('print_document_unsaved','未保存')), \
+                patch.object(native,'_submit') as submit:
+            result,_=native.sheet_copy(b'3h',design='plot_pdf_copy',before_plot=lambda key:self.fail(key))
+            self.assertFalse(result['submitted'])
+            self.assertEqual(result['reason'],'print_document_unsaved')
+            submit.assert_not_called()
+
+    @patch.object(native, 'print_blocker', return_value=None)
+    def test_ordinary_plot_requires_guard_and_does_not_repeat_unknown(self, blocker):
         ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy'])
         with TemporaryDirectory() as tmp,patch.object(native.win32api,'GetTempPath',return_value=tmp), \
                 patch.object(native,'caxa_native_status',side_effect=lambda key=None:ready if not key else dict(state='unknown_request',request_id=key)), \
@@ -474,8 +501,10 @@ class ReceiptTests(TestCase):
             self.assertEqual(retry['state'],'receipt_required')
             self.assertEqual(retry['request_id'],result['request_id'])
             submit.assert_called_once()
+            blocker.assert_called_once_with(1)
 
-    def test_native_material_survives_until_checkpoint(self):
+    @patch.object(native, 'print_blocker', return_value=None)
+    def test_native_material_survives_until_checkpoint(self, blocker):
         ready=dict(state='ready',pid=1,capabilities=['plot_pdf_copy','plot_original_guard','plot_recovery_v2'])
         def completed(host,key,*a,**kw):
             folder=Path(tmp).resolve()/('caxa-sheet-'+key)
