@@ -26,6 +26,7 @@ class FilePatch(TypedDict, total=False):
     __pydantic_config__ = {'extra': 'forbid', 'strict': True}
     title_fields: dict[str, str]
     frame_fields: dict[str, str]
+    role_fields: dict[str, str]
     clear_title_fields: list[str]
     clear_frame_fields: list[str]
     bom: BomPatch
@@ -248,12 +249,16 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
                                   recursive: bool = False, source: Literal['auto', 'offline', 'native_file'] = 'auto',
                                   preview_id: str | None = None, clear_title_fields: list[str] | None = None,
                                   clear_frame_fields: list[str] | None = None,
-                                  stage_mark: str | None = None) -> dict[str, Any]:
+                                  stage_mark: str | None = None, role_fields: dict[str, str] | None = None,
+                                  aliases: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """Preview a saved EXB set. Only repeat identical arguments with preview_id after reviewing every row.
 
     Use absolute paths and a NEW sibling or separate output folder. Default: all EXBs in one folder.
     files, if given, selects ONLY exact relative paths, e.g. {"A.exb":{},"B.exb":{"title_fields":{"图号":"002"}}}.
     Per-file title_fields/frame_fields override common fields. Default naming is number-name from the final title.
+    role_fields 跨模板填写 name、number、material、company、registration（图框登记）。
+    可在 files 下逐图指定，aliases 与模板扫描使用相同的精确别名。检查每张图的 resolved_roles。
+    批量联动修改图号和明细引用请使用 caxa_renumber_drawing_set。
     CRX 1.2: list exact names under clear_title_fields/clear_frame_fields globally or per file. Never assign
     blank strings or both fill and clear a field. Unspecified fields are not changed.
     stage_mark accepts 1–3 ASCII uppercase letters/digits. SD fills a single 阶段标记 or writes
@@ -265,18 +270,28 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
     sign-off, template replacement, overwrite or partial publication. Unchanged files keep their original bytes.
     """
     return _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source,
-                      preview_id, clear_title=clear_title_fields, clear_frame=clear_frame_fields, stage_mark=stage_mark)
+                      preview_id, clear_title=clear_title_fields, clear_frame=clear_frame_fields, stage_mark=stage_mark,
+                      role_fields=role_fields, aliases=aliases)
 
 
 def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id,
-               *, workbook=None, clear_title=None, clear_frame=None, stage_mark=None):
+               *, workbook=None, clear_title=None, clear_frame=None, stage_mark=None, role_fields=None, aliases=None):
+    from . import templates
     if stage_mark is not None and not re.fullmatch('[A-Z0-9]{1,3}',stage_mark):
         raise ValueError('stage_mark 仅支持 1–3 个大写英文字母或数字。')
     if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
         raise ValueError('Unsupported naming or source mode.')
     root, output = _folders(folder_path, output_folder)
     selected = _selection(root, recursive, files)
-    edit = bool(stage_mark or title_fields or frame_fields or clear_title or clear_frame
+    role_names = set(role_fields or {})
+    for _, patch in selected.values():
+        role_names.update(patch.get('role_fields', {}))
+    if aliases and not role_names:
+        raise ValueError('aliases 需配合 role_fields 使用。')
+    names_by_role = templates._aliases(aliases)
+    if not role_names <= names_by_role.keys():
+        raise ValueError(f'未知字段角色：{sorted(role_names - names_by_role.keys())}')
+    edit = bool(role_names or stage_mark or title_fields or frame_fields or clear_title or clear_frame
                 or any('bom' in p or any(p.values()) for _, p in selected.values()))
     if edit and source == 'offline':
         raise ValueError('Changing EXB fields requires native_file, not offline.')
@@ -305,13 +320,16 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
                 if before['state'] != 'sheet_read':
                     return {**before, 'file': name, 'phase': 'inspect', 'published': False, 'scan_complete': False}
                 title_patch = {**(title_fields or {}), **patch.get('title_fields', {})}
+                frame_patch = {**(frame_fields or {}), **patch.get('frame_fields', {})}
+                roles = {**(role_fields or {}), **patch.get('role_fields', {})}
+                if roles:
+                    row['resolved_roles'] = templates.resolve_edits(before, roles, names_by_role, title_patch, frame_patch)
                 if stage_mark:
                     stage = _stage_fields(before,stage_mark,title_patch,ct)
                     row['stage_fields'] = stage
                     title_patch.update({k:v for k,v in stage.items() if v})
                     ct.extend(k for k,v in stage.items() if not v)
-                field_step = sheets._field_request(before, before['space_name'], title_patch,
-                    {**(frame_fields or {}), **patch.get('frame_fields', {})}, ct, cf)
+                field_step = sheets._field_request(before, before['space_name'], title_patch, frame_patch, ct, cf)
                 steps = [field_step]
                 if bom:
                     steps.append(sheets._bom_request(before, bom['space_name'], bom['edits'],
@@ -326,7 +344,7 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
                 row['changes'] = changes
                 updates = {c['name']: c['new'] for c in changes if c['section'] == 'title'}
                 fields = [{**f, 'value': updates.get(f['name'], f['value'])} for f in before['title'] or []]
-                title, ambiguous = drawing_set._title({'title': [{'fields': fields}]})
+                title, ambiguous = drawing_set._title({'title': [{'fields': fields}]}, names_by_role)
             row.update(space_name=before['space_name'], title=title,
                        action=('edit_bom_and_fields' if any(c['section'] == 'bom' for c in row['changes'])
                                else 'fill_copy' if row['changes'] else 'byte_copy'))
@@ -358,6 +376,8 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
             workbook.check_unchanged()
 
     requested = [plan, source, title_fields, frame_fields, files, clear_title, clear_frame]
+    if role_names:
+        requested.extend([role_fields, aliases])
     key = exb._revision(json.dumps(requested, sort_keys=True).encode())
     if preview_id is None:
         unchanged()

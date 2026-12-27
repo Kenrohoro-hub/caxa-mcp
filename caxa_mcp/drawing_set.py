@@ -63,12 +63,13 @@ def _inventory(root, recursive):
     return dict(sorted(files.items(), key=lambda pair: str(pair[0]).casefold()))
 
 
-def _title(sheet):
+def _title(sheet, aliases=TITLE_ALIASES):
     blocks = [block for block in sheet['title'] if not block.get('hidden')]
     if len(blocks) != 1:
         return {}, bool(blocks)
     result, ambiguous = {}, False
-    for key, names in TITLE_ALIASES.items():
+    for key in TITLE_ALIASES:
+        names = aliases[key]
         values = {(f['value'] or '').strip() for f in blocks[0]['fields'] if (f['name'] or '').strip() in names}
         values.discard('')
         if len(values) == 1:

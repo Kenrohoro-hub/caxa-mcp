@@ -53,6 +53,33 @@ class BatchTests(BatchFixture):
     def run_batch(self, **args):
         return batch.caxa_batch_update_titleblocks(**{**self.args, **args})
 
+    def test_roles_across_templates_keep_per_file_names_and_frame(self):
+        self.sheets['B']['title'][0]['name'] = '编号'
+        self.sheets['B']['title'][1]['name'] = '图纸名称'
+        self.sheets['B']['frame'][0]['name'] = '登记号'
+        args = dict(frame_fields=None, role_fields={'name':'支架','registration':'Q1'},
+                    aliases={'number':['编号'], 'registration':['登记号']},
+                    files={'A.exb':{},'B.exb':{'role_fields':{'number':'002','name':'底板'}}})
+        preview = self.run_batch(**args)
+        first, second = preview['drawings']
+        self.assertEqual(first['resolved_roles']['name']['field'],'图名')
+        self.assertEqual(second['resolved_roles']['registration']['field'],'登记号')
+        self.assertEqual(second['output_name'],'002-底板.exb')
+        self.assertFalse(self.writes)
+        result = self.run_batch(**args,preview_id=preview['preview_id'])
+        self.assertEqual(result['filled_count'],2)
+
+    def test_roles_reject_unknown_protected_or_conflicting_fields(self):
+        for alias in ['序 号','签字','材料']:
+            with self.assertRaises(ValueError):
+                self.run_batch(role_fields={'number':'001'},aliases={'number':[alias]})
+        with self.assertRaises(ValueError):
+            self.run_batch(role_fields={'unknown':'001'})
+        self.assertEqual(self.run_batch(role_fields={'registration':'Q1'})['blocked_count'],2)
+        self.sheets['A']['title'].append(dict(name='图纸名称',value='支架'))
+        self.assertEqual(self.run_batch(role_fields={'name':'新名'})['blocked_count'],1)
+        self.assertFalse(self.writes)
+
     def test_stage_mark_mixed_layouts_and_repeated_values(self):
         self.sheets['A']['title'].append(dict(name='阶段标记',value='SD'))
         self.sheets['B']['title'].extend(dict(name='阶段标记'+n,value='F') for n in 'ⅢⅠⅡ')

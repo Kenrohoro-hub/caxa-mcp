@@ -85,7 +85,8 @@ def _aliases(extra):
         if role not in aliases or not names or len(names) > 16:
             raise ValueError(f'Use 1–16 additional exact names for a known role: {list(_ROLES)}.')
         for name in names:
-            if not sheets._writable_field(name) or len(name) > 236:
+            if (not sheets._writable_field(name) or len(name) > 236
+                    or sheets._header_key(name) in ('序号', '项号')):
                 raise ValueError(f'Invalid or protected field alias: {name!r}')
             if name not in aliases[role]:
                 aliases[role].append(name)
@@ -113,6 +114,26 @@ def _mapping(sections, aliases):
             state = 'matched' if candidates[0] in info['editable'] else 'blocked'
         roles[role] = dict(section=section, state=state, candidates=candidates)
     return roles
+
+
+def resolve_edits(sheet, values, aliases, title, frame):
+    """Use the template scanner's exact matching rules on the native edit snapshot."""
+    blocks = {section: [{'fields': sheet[section]}] if sheet[section] is not None else []
+              for section in SECTIONS.values()}
+    sections, _ = describe(blocks)
+    mapping = _mapping(sections, aliases)
+    resolved = {}
+    for role, value in values.items():
+        match = mapping[role]
+        if match['state'] != 'matched':
+            raise ValueError(f"{_ROLE_LABELS[role]}字段无法唯一填写：{match['state']} {match['candidates']}")
+        name = match['candidates'][0]
+        target = frame if match['section'] == 'frame' else title
+        if name in target:
+            raise ValueError(f'字段 {name} 同时按角色和原名指定。')
+        target[name] = value
+        resolved[role] = dict(section=match['section'], field=name)
+    return resolved
 
 
 def _fields(sections):

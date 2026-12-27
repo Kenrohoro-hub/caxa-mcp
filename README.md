@@ -365,6 +365,8 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 }
 ```
 
+**跨模板填写**。`caxa_batch_update_titleblocks` 支持 `role_fields`，可填 `number`（图号）、`name`（图名）、`material`（材料）、`company`（单位）及 `registration`（图框登记）。例如 `{"role_fields":{"material":"HT200","registration":"Q1"},"aliases":{"registration":["登记号"]}}`。`files` 中可逐图覆盖同一角色。先用 `caxa_scan_titleblock_templates` 查字段，再核对每张图的 `resolved_roles`、`changes` 和输出名。字段缺失、歧义、同时按原名和角色填写时拦截。需要联动装配明细的改号用 `caxa_renumber_drawing_set`。
+
 **按模板批填阶段标记（源码版）**。对 `caxa_batch_update_titleblocks` 指定 `stage_mark="SD"` 和 `naming="original"`，输入为已保存的 EXB，输出为全新目录。先核对每张图的 `stage_fields` 和 `changes`，再原参数附上 `preview_id` 确认。
 
 - 单格“阶段标记”填入 SD。后缀为 Ⅰ/Ⅱ/Ⅲ、1/2/3 或 S/A/B 的三格依次填空、S、D，第一格已有内容会被清空。S/A/B/C 模板仅在 C 为空时按前三格处理，保留 C。
