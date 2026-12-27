@@ -365,6 +365,11 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 }
 ```
 
+**按模板批填阶段标记（源码版）**。对 `caxa_batch_update_titleblocks` 指定 `stage_mark="SD"` 和 `naming="original"`，输入为已保存的 EXB，输出为全新目录。先核对每张图的 `stage_fields` 和 `changes`，再原参数附上 `preview_id` 确认。
+
+- 单格“阶段标记”填入 SD。后缀为 Ⅰ/Ⅱ/Ⅲ、1/2/3 或 S/A/B 的三格依次填空、S、D，第一格已有内容会被清空。S/A/B/C 模板仅在 C 为空时按前三格处理，保留 C。
+- 标记支持 1–3 位大写字母或数字，分格靠右。遇到布局不明、重复、第四格非空或与手工阶段字段冲突时，整批不发布。特殊模板请省略 `stage_mark`，改用精确字段名。
+
 **逐格核对阶段标记和图框**：例如「核对所有图纸的阶段标记是否为空、S、D，图框登记是否清空。列出不符的文件和原值。」先按模板确认字段原名，对 `caxa_check_drawing_set` 使用：
 
 ```json

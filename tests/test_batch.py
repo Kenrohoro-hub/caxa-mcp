@@ -53,6 +53,30 @@ class BatchTests(BatchFixture):
     def run_batch(self, **args):
         return batch.caxa_batch_update_titleblocks(**{**self.args, **args})
 
+    def test_stage_mark_mixed_layouts_and_repeated_values(self):
+        self.sheets['A']['title'].append(dict(name='阶段标记',value='SD'))
+        self.sheets['B']['title'].extend(dict(name='阶段标记'+n,value='F') for n in 'ⅢⅠⅡ')
+        args=dict(stage_mark='SD',frame_fields=None)
+        plan=self.run_batch(**args)
+        self.assertEqual(plan['drawings'][0]['action'],'byte_copy')
+        self.assertEqual(plan['drawings'][1]['stage_fields'],{'阶段标记Ⅰ':'','阶段标记Ⅱ':'S','阶段标记Ⅲ':'D'})
+        with self.assertRaisesRegex(ValueError,'Preview again'):
+            self.run_batch(stage_mark='AB',frame_fields=None,preview_id=plan['preview_id'])
+        self.assertFalse(self.writes)
+        self.assertEqual(self.run_batch(**args,preview_id=plan['preview_id'])['filled_count'],1)
+
+    def test_stage_mark_blocks_conflicts_and_extra_slots(self):
+        for sheet in self.sheets.values():
+            sheet['title'].extend(dict(name='阶段标记'+n,value='') for n in 'SABC')
+        self.assertEqual(self.run_batch(stage_mark='SD')['drawings'][0]['stage_fields'],
+                         {'阶段标记S':'','阶段标记A':'S','阶段标记B':'D'})
+        self.assertEqual(self.run_batch(stage_mark='SD',clear_title_fields=['阶段标记A'])['state'],'batch_blocked')
+        self.sheets['B']['title'][-1]['value']='X'
+        self.assertEqual(self.run_batch(stage_mark='SD')['blocked_count'],1)
+        self.sheets['A']['title'].append(dict(name='阶段标记',value=''))
+        self.assertEqual(self.run_batch(stage_mark='SD')['blocked_count'],2)
+        self.assertFalse(self.writes)
+
     def test_stage_clear_and_fill_with_per_file_clear_and_exact_preview(self):
         for key, value in [('A', 'F'), ('B', 'S')]:
             self.sheets[key]['title'].extend(dict(name='阶段标记'+n, value=v) for n, v in

@@ -222,6 +222,24 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
                 failure['staging_cleanup_pending'] = str(stage)
 
 
+def _stage_fields(sheet, mark, fields, clears):
+    slots = [f for f in sheet['title'] or [] if (f['name'] or '').startswith('阶段标记')]
+    names = [f['name'] for f in slots]
+    if set(names).intersection(fields) or set(names).intersection(clears):
+        raise ValueError('stage_mark 与手工指定的阶段标记字段冲突。')
+    if names == ['阶段标记']:
+        return {'阶段标记':mark}
+    for suffixes in ('ⅠⅡⅢ','123','SAB','SABC'):
+        keys = ['阶段标记'+s for s in suffixes]
+        if sorted(names) != sorted(keys):
+            continue
+        if suffixes == 'SABC' and any(f['value'] != '' for f in slots if f['name']==keys[3]):
+            raise ValueError('阶段标记C 有内容或不可读，请逐格确认。')
+        # The RS250 convention uses the first three slots; never touch its fourth field.
+        return dict(zip(keys[:3], [''] * (3-len(mark)) + list(mark)))
+    raise ValueError('阶段标记布局缺失、重复或不明确，请逐格指定。')
+
+
 def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
                                   title_fields: dict[str, str] | None = None,
                                   frame_fields: dict[str, str] | None = None,
@@ -229,7 +247,8 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
                                   naming: Literal['number_name', 'number', 'original'] = 'number_name',
                                   recursive: bool = False, source: Literal['auto', 'offline', 'native_file'] = 'auto',
                                   preview_id: str | None = None, clear_title_fields: list[str] | None = None,
-                                  clear_frame_fields: list[str] | None = None) -> dict[str, Any]:
+                                  clear_frame_fields: list[str] | None = None,
+                                  stage_mark: str | None = None) -> dict[str, Any]:
     """Preview a saved EXB set. Only repeat identical arguments with preview_id after reviewing every row.
 
     Use absolute paths and a NEW sibling or separate output folder. Default: all EXBs in one folder.
@@ -237,6 +256,8 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
     Per-file title_fields/frame_fields override common fields. Default naming is number-name from the final title.
     CRX 1.2: list exact names under clear_title_fields/clear_frame_fields globally or per file. Never assign
     blank strings or both fill and clear a field. Unspecified fields are not changed.
+    stage_mark accepts 1–3 ASCII uppercase letters/digits. SD fills a single 阶段标记 or writes
+    empty/S/D to ⅠⅡⅢ, 123 or SAB slots (optional C must be empty). Review stage_fields before execution.
     For one assembly add files[path].bom with file_revision, space_name and edits from caxa_read_bom
     (native_file). Use allow_code_change=true inside bom for 编号/代号; 序号 stays fixed. No inferred sync.
     All title/frame/BOM edits go into the SAME verified output copy per file. No UI or Excel required.
@@ -244,16 +265,18 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
     sign-off, template replacement, overwrite or partial publication. Unchanged files keep their original bytes.
     """
     return _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source,
-                      preview_id, clear_title=clear_title_fields, clear_frame=clear_frame_fields)
+                      preview_id, clear_title=clear_title_fields, clear_frame=clear_frame_fields, stage_mark=stage_mark)
 
 
 def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id,
-               *, workbook=None, clear_title=None, clear_frame=None):
+               *, workbook=None, clear_title=None, clear_frame=None, stage_mark=None):
+    if stage_mark is not None and not re.fullmatch('[A-Z0-9]{1,3}',stage_mark):
+        raise ValueError('stage_mark 仅支持 1–3 个大写英文字母或数字。')
     if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
         raise ValueError('Unsupported naming or source mode.')
     root, output = _folders(folder_path, output_folder)
     selected = _selection(root, recursive, files)
-    edit = bool(title_fields or frame_fields or clear_title or clear_frame
+    edit = bool(stage_mark or title_fields or frame_fields or clear_title or clear_frame
                 or any('bom' in p or any(p.values()) for _, p in selected.values()))
     if edit and source == 'offline':
         raise ValueError('Changing EXB fields requires native_file, not offline.')
@@ -278,11 +301,16 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
                                        or set(bom) - BomPatch.__annotations__.keys()
                                        or bom.get('file_revision') != row['source_revision']):
                     raise ValueError('Require matching file_revision, space_name and BOM edits from native_file.')
-                before = sheets._inspect_for_edit(data, bom['edits'] if bom else None, ct, cf)
+                before = sheets._inspect_for_edit(data, bom['edits'] if bom else None, ct or bool(stage_mark), cf)
                 if before['state'] != 'sheet_read':
                     return {**before, 'file': name, 'phase': 'inspect', 'published': False, 'scan_complete': False}
-                field_step = sheets._field_request(before, before['space_name'],
-                    {**(title_fields or {}), **patch.get('title_fields', {})},
+                title_patch = {**(title_fields or {}), **patch.get('title_fields', {})}
+                if stage_mark:
+                    stage = _stage_fields(before,stage_mark,title_patch,ct)
+                    row['stage_fields'] = stage
+                    title_patch.update({k:v for k,v in stage.items() if v})
+                    ct.extend(k for k,v in stage.items() if not v)
+                field_step = sheets._field_request(before, before['space_name'], title_patch,
                     {**(frame_fields or {}), **patch.get('frame_fields', {})}, ct, cf)
                 steps = [field_step]
                 if bom:
