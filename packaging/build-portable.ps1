@@ -15,7 +15,9 @@ if (!(Test-Path -LiteralPath (Split-Path -Parent $output) -PathType Container)) 
 $python = (Resolve-Path -LiteralPath (Join-Path $root '.venv/Scripts/python.exe')).ProviderPath
 $crx = (Resolve-Path -LiteralPath (Join-Path $root 'build/native-2027-candidate/CaxaNativeControl.crx')).ProviderPath
 $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))
-if (!$binary.Contains('draw_copy') -or !$binary.Contains('inspect_profile_copy') -or !$binary.Contains('draft_annotations') -or !$binary.Contains('explicit_clear') `
+if (!$binary.Contains('"plugin_version":"1.5"') -or !$binary.Contains('edit_rows_copy') -or !$binary.Contains('audit_links_copy') `
+    -or !$binary.Contains('edit_bom_copy') -or !$binary.Contains('replace_frame_copy') `
+    -or !$binary.Contains('draw_copy') -or !$binary.Contains('inspect_profile_copy') -or !$binary.Contains('draft_annotations') -or !$binary.Contains('explicit_clear') `
     -or !$binary.Contains('inspect_paper_copy') -or !$binary.Contains('plot_pdf_copy') `
     -or !$binary.Contains('plot_original_guard') -or !$binary.Contains('edit_text_copy') -or !$binary.Contains('inspect_pages_copy') `
     -or !$binary.Contains('replace_title_copy') -or !$binary.Contains('transform_copy') -or !$binary.Contains('convert_version_copy') `

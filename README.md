@@ -241,7 +241,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 - **核对预览**：用标题栏唯一的“图纸编号、图号、图样代号、图纸代号”定位。同值图框随改，缺少该格或该格为空则保持原样。明细表只改确认为图号的编号或代号列，保持序号、名称、数量、材料和引线不变。核对 `number_map`、`reference_count` 和各图 `changes`。缺号、重号、目标号已被占用、图框冲突、目标引用不唯一、疑似外购或仅文件名匹配等会阻止整批执行，查看 `problems` 和各图 `issues`，不会猜号。与本次改号无关的未匹配项不等于已核实，整套查漏请另用 `caxa_check_drawing_set`。
 - **另存新目录**：替换示例路径为绝对路径，目标须在原图树外、父目录已存在、目标目录不存在。仅在 `state="preview"` 且内容确认后，才以原参数附 `preview_id` 再调用。不同规则、文件内容、路径或选项需重新预览。`naming` 默认为 `original`，另可选 `number` 或 `number_name`。所有图纸平放在同一层，重名不覆盖，未改的文件按原字节复制。
 - **交付和回读**：`state="renumber_verified"`、`published=true`、`references_verified=true` 表示整套原生重读和内部引用核对通过；对改动过且有明细行的装配图还要看 `links_verified=true`。总有 `changes.json`，默认附 `图纸目录.xlsx`（含“改号明细”，需工作簿组件；不需要时传 `include_catalog=false`）。校验不通过不发布半套。遇到 `outcome_unknown`，只查原请求回执，不自动重发。
-- **可选整图 PDF**：`include_pdf=true` 从改号后的 EXB 打印**全套**同名 PDF，与 EXB 放在一起。需中文版 CAXA 2027、CRX 1.4 和 [PDF 组件](#exb-批量打印-pdf)，图板空闲，建议只打开独立样图。按实际图幅、极限图形、自动填满打印；若需按图幅分组、分册，可先不附 PDF，再对成品目录用 `caxa_batch_print_pdf`。原生打印会切换窗口，返回原图页后可能显示修改标记，不替用户保存或关闭活动图。
+- **可选整图 PDF**：`include_pdf=true` 从改号后的 EXB 打印**全套**同名 PDF，与 EXB 放在一起。需中文版 CAXA 2027、CRX 1.5 和 [PDF 组件](#exb-批量打印-pdf)，图板空闲，建议只打开独立样图。按实际图幅、极限图形、自动填满打印；若需按图幅分组、分册，可先不附 PDF，再对成品目录用 `caxa_batch_print_pdf`。原生打印会切换窗口，返回原图页后可能显示修改标记，不替用户保存或关闭活动图。
 
 ## 整套交付与轮廓合订
 

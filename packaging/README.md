@@ -1,17 +1,17 @@
 # CAXA MCP 便携版（Windows x64）
 
-服务版本和工具数见 `BUILD-INFO.txt`，当前插件版本 1.4。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.4。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
+服务版本和工具数见 `BUILD-INFO.txt`。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.5。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
 
 ## 在另一台电脑上使用
 
 1. **完整解压** ZIP 到本机，例如 `D:\工具\CAXA-MCP-Portable`，保留 `runtime` 和 `crx` 目录。不要在 ZIP 内直接双击执行。
 2. **连接 Agent。** 双击 `run-app.cmd`，复制它按当前电脑路径生成的 `[mcp_servers.caxa]` 配置到 Codex 的 MCP 配置文件 `config.toml`。如果已有 `caxa` 条目，替换原条目，不要重复添加。保存后重新连接 Codex。该脚本只输出配置，不自动改设置、不启动图板。移动文件夹后重新生成配置。
 3. **按需要连接 CAXA。** 只做离线 DXF 出图、改孔或离线 EXB 查圆、读字段和统计明细时，可跳过这一步。要打开 EXB、读当前页、使用 `native_file` 或填写副本，启动 **CAXA 电子图板 2027 x64**，在「文件 → 模块管理器 → 指定文件」加载 `crx/CaxaNativeControl.crx`；已经加载旧模块时先卸载旧模块。只勾「加载」，不必设置永久自动加载。开启新的图板会话后如未加载，再加载一次。
-4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.4`。只有新版 MCP 接通后才会出现新工具。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.5`。检查 `service.manifest_consistent=true`，确认服务版本、工具数量及磁盘上的插件摘要符合随包清单。若 `print_session.next_action` 为 `check_package`，不要加载该文件，先核对解压目录。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
 
 **整套图纸核对**：`caxa_check_drawing_set` 可传 `expected_title_fields`、`expected_frame_fields`，例如核对阶段标记和图框登记。按实际模板字段名和原文比较，空字符串要求该格存在且为空。将同样要求传给 `caxa_prepare_delivery` 后，差异或无法核实会阻止交付。离线只能核对显示缓存，不替代原生读取。
 
-**整图批量打印**：`caxa_batch_print_pdf` 需要中文版 CAXA 2027、CRX 1.4 和自带的 `EXB To PDF.drv`。便携包已内置 `pypdf`、`pypdfium2` 和 `Pillow`。先查 `caxa_status.plot_pdf` 的组件诊断和 `caxa_status.actions.batch_print_pdf` 的整体条件。便携版默认使用包内环境；显式配置 `CAXA_REPORT_PYTHON` 后只检查该路径。保留一个图页打开，打印期间勿操作图板。默认按单页标准图幅和横竖方向选纸，极限图形、自动填满，输出到原图目录 `PDF/A3`、`PDF/A4` 等。`output_folder` 可另选绝对路径，`group_by_paper=false` 平放，`paper_sizes=["A3","A4"]` 筛选图幅，`book_by_paper=true` 按图幅分册，`book_name` 可同时另存总册。先预览，核对清单后原参数附 `preview_id` 执行，不覆盖。旧版轮廓 PDF 与整图打印是两个入口。
+**整图批量打印**：`caxa_batch_print_pdf` 需要中文版 CAXA 2027、CRX 1.5 和自带的 `EXB To PDF.drv`。便携包已内置 `pypdf`、`pypdfium2` 和 `Pillow`。先查 `caxa_status.plot_pdf` 的组件诊断和 `caxa_status.actions.batch_print_pdf` 的整体条件。便携版默认使用包内环境；显式配置 `CAXA_REPORT_PYTHON` 后只检查该路径。保持一张已保存的工作图处于活动状态，打印期间勿操作图板。默认按单页标准图幅和横竖方向选纸，极限图形、自动填满，输出到原图目录 `PDF/A3`、`PDF/A4` 等。`output_folder` 可另选绝对路径，`group_by_paper=false` 平放，`paper_sizes=["A3","A4"]` 筛选图幅，`book_by_paper=true` 按图幅分册，`book_name` 可同时另存总册。先预览，核对清单后原参数附 `preview_id` 执行，不覆盖。旧版轮廓 PDF 与整图打印是两个入口。
 
 原生新建 EXB 需要 `draw_copy`。CRX 1.1 另支持对齐和直径尺寸、中心线和矩形剖面细线。简单轮廓可用 `caxa_inspect_native_profile` 重读；定位图可选 `source="native_file"`，不显示标注与文字。用 `caxa_create_native_exb` 先预览线、圆、弧或文字，核对后带 `preview_id` 另存，不能覆盖已有文件。
 
@@ -42,10 +42,10 @@ run-app.cmd --check
 | 批量转换 EXB 版本 | `caxa_batch_convert_exb_version` 先预览，再通过 CRX 官方 `saveAs(CRxDbExbVersion)` 转换到 `2011/2013/2015/2018/2022/2024`；输出到输入目录外的新目录，逐张重开并比较可读图页、字段和明细后才整体发布；不代表目标旧版实机打开已验证。`2025/2023/2021` 当前会拒绝。 |
 | 填写单页 EXB 已有字段 | 用 `caxa_update_titleblock` 按准确字段名预览，传相同参数和 `preview_id` 才另存新文件。只基于已保存版本，不含未保存的窗口修改。必须返回 `fields_verified` 和 `published=true`，不代表全图几何已验收。 |
 | 在 EXB 中改孔、保存 | 用 `caxa_inspect_native_design` 读取已保存单页图，`caxa_resize_native_circles` 每次改 1–16 个独立圆。不会同步修改尺寸、文字或约束。原来的界面工作副本流程也保留。 |
-| 阶段标记改为空、S、D | 先原生读取实际三格名称。单图或批量填写时把第一格放进 `clear_title_fields`，第二、三格用 `title_fields` 赋值；图框可用 `clear_frame_fields`。清空需要 CRX 1.2 的 `explicit_clear`，不要传空字符串。 |
+| 阶段标记改为空、S、D | `caxa_batch_update_titleblocks(stage_mark="SD")` 支持单格和已识别的三格布局。先核对 `stage_fields`。手工逐格填写时先原生读取实际三格名称。单图或批量填写时把第一格放进 `clear_title_fields`，第二、三格用 `title_fields` 赋值；图框可用 `clear_frame_fields`。清空需要 CRX 1.2 的 `explicit_clear`，不要传空字符串。 |
 | 整套联动改图号 | `caxa_renumber_drawing_set` 传项目目录、原图树外的新目录，以及 `number_map`（旧号 → 新号）或 `old_prefix` 和 `new_prefix`。按唯一标题栏图号同步同值图框和各级装配的编号，不动序号。先核对预览，再传相同参数和 `preview_id`。仅 `renumber_verified` 且 `published=true` 才已交付。默认含目录与改号明细，缺工作簿环境可设 `include_catalog=false`。`include_pdf=true` 另附全套同名整图 PDF，打印条件见上。 |
 | 修改图号，不改序号 | `caxa_read_bom(source="native_file")` 的 `statistics.column_roles` 区分序号、编 号和名 称。用 `caxa_update_bom` 的 `allow_code_change=true` 改图号；文本格可用 `clear:true` 代替 `new`。批量工具每图的 `bom` 下传 `file_revision`、`space_name`、`edits` 和改号开关，可同时改标题栏、图框和明细。一律预览、复核、另存，不自动同步未指定图纸。 |
-| 编辑明细表、换图框 | `caxa_update_bom` 修改单元格；`caxa_edit_bom_rows` 增行、排序、删除无引线的普通二维行；暂不增删明细列。排序不重编号，删行会重建表，不用于三维关联表。`caxa_replace_frame_template` 只替换同幅面同方向空白 `.cfm` 图框，不替换标题栏。 |
+| 编辑明细表、换图框 | `caxa_update_bom` 修改单元格；`caxa_edit_bom_rows` 增行、排序、删除无引线的普通二维行；暂不增删明细列。指定 `sort_by="code"` 按编号自然升序。排序不重编号，删行会重建表，不用于三维关联表。`caxa_replace_frame_template` 可用 `templates_by_paper` 选同幅面同方向空白 `.cfm` 图框，不替换标题栏。 |
 | 通过 Excel 批量修改 | `caxa_export_titleblocks_excel` 与 `caxa_import_titleblocks_excel` 处理标题栏；`caxa_export_bom_edit_excel` 与 `caxa_import_bom_excel` 处理明细，并可选择联动唯一配套零件图。请使用对应填写表，不要回传统计报表。 |
 
 
@@ -62,6 +62,8 @@ run-app.cmd --check
 
 ## 整机用量与反查
 
+`assembly_tree` 显示每次引用，`material_totals` 按来源、材料和单位汇总末级用量。缺有效单重、原总重与计算值不一致时保留数量，不计重量。重量单位未注明不推定为千克。
+
 对 Agent 说：“以目录里的 HM-00 图号为根，统计两台的用量，反查 HM-00-02-0201，并列出没算进去的分支。”`caxa_analyze_assembly` 依赖唯一标题栏图号。`known_leaf_totals` 是可确认的小计；`issues` 说明缺图、重号、循环或无效数量。`references` 仅限指定根图下已到达的分支。可在首页指定新的 `.xlsx` 导出整机用量、未计入分支和反查路径。禁止用不完整小计直接下采购单。
 
 ## 技术要求
@@ -73,6 +75,8 @@ run-app.cmd --check
 对 Agent 说：“比较两个版本的工程目录，找出改名、用量和材料变更，列出每版受影响的上级装配，另存变更报告。”`caxa_compare_drawing_sets` 只按唯一标题栏图号匹配，不能确定的关联单列。默认离线，反复扫描会校验文件内容再复用解析。不是全图几何审查。
 
 ## 整套交付
+
+用 `caxa_check_drawing_set` 的 `project_index` 查看图纸分类和总装候选，`direct_links` 查看明细引用。普通 EXB 交付可传 `organize="kind"` 按类型分目录，或用 `organize="source"` 和 `recursive=true` 保留原目录结构。
 
 仅适用于工具列表含 `caxa_prepare_delivery` 的版本，旧版压缩包不会自动更新。可让 Agent“列出整个文件夹的 EXB，按图号和图名整理，要求图号唯一，明细序号重复时拦下”。先看预览、复核提示和目标路径，确认后另存到原目录外的新目录。原件按字节复制，附 `changes.json` 和图纸目录；没有工作簿组件时用 `include_catalog=false`。
 
@@ -89,6 +93,8 @@ run-app.cmd --check
 
 ## 工程自动化
 
+- 对选区内的配套图用 `role_fields` 指定新值，或沿用已有标题栏。`caxa_batch_update_titleblocks` 传 `sync_bom_from_titles=["name","material"]`，仅按唯一图号联动装配明细。核对 `bom_sync.skipped_counts` 与每格 `title_source`。不能同时改号或手工传 `bom`。`caxa_scan_titleblock_templates` 的 `template_folder` 可另列出本地模板库。
+- 增量任务可设 `max_prints` 限制本轮新打印页数。另一个客户端可用 `caxa_status(plot_output_folder=...)` 只读查询，向 `caxa_publish_plot_set` 仅传原输入、输出目录及当前页的 `pause_after_request_id` 请求页后暂停。`pause_requested` 不代表已经暂停，原任务返回 `paused` 后按原目录重新预览并确认。不会强制取消驱动。
 - 已保存图纸可用 `caxa_search_projects` 跨目录检索，`caxa_inspect_papers` 查图页和幅面。`examples/engineering-rules.json` 是示例，不是默认企业标准。先复制、按单位要求修改，再交给 `caxa_audit_project`；修复建议不会自动改图。
 - 例：“按根图号核对齐套，只交付确定引用的图纸；将两版按十台用量对比，把未核实项单列。”对应 `caxa_prepare_delivery` 的 `root_number` 和 `caxa_compare_usage`。改号追踪须保留原来的 `changes.json`。
 - 例：“只打印新版的变化页和缺页，按 A3、A4 分册，再出总册。”用 `caxa_publish_plot_set`，指定新的输出目录和含 `plots.json` 的旧目录。需可见、空闲、原图无未保存修改的图板。遇到中断保留断点；未知回执只查原请求。`caxa_review_pdf` 可脱离图板审查或红绿叠图。

@@ -24,6 +24,54 @@ def sha(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
+def check_project_tools(tools):
+    required = {
+        'caxa_launch': {'print_work_drawing'},
+        'caxa_status': {'plot_output_folder'},
+        'caxa_publish_plot_set': {'max_prints', 'pause_after_request_id'},
+        'caxa_batch_update_titleblocks': {'stage_mark', 'role_fields', 'aliases', 'sync_bom_from_titles'},
+        'caxa_scan_titleblock_templates': {'template_folder'},
+        'caxa_replace_frame_template': {'templates_by_paper'},
+        'caxa_edit_bom_rows': {'sort_by'},
+        'caxa_prepare_delivery': {'organize'},
+        'caxa_check_drawing_set': {'folder_path'},
+        'caxa_analyze_assembly': {'root_number', 'machines', 'where_used'},
+    }
+    for name, keys in required.items():
+        check(name in tools, f'Missing MCP tool: {name}')
+        missing = keys - tools[name].inputSchema['properties'].keys()
+        check(not missing, f'{name}: missing arguments {sorted(missing)}')
+
+
+async def verify_project(call, working, samples):
+    assembly = working/'整机 样图'
+    assembly.mkdir()
+    originals = {}
+    for src in (samples/'S00-000').glob('*.exb'):
+        originals[src.name] = sha(src)
+        shutil.copyfile(src,assembly/src.name)
+    index = await call('caxa_check_drawing_set',folder_path=str(assembly))
+    roots = index['project_index']['root_candidates']
+    check(any(item['number']=='HM-00' for item in roots) and index['direct_links']['count']==index['bom_row_count'],index)
+    tree = await call('caxa_analyze_assembly',folder_path=str(assembly),root_number='HM-00',
+                      machines=2,where_used='HM-00-02-0201')
+    check(tree['state']=='assembly_partial' and tree['file_count']==18 and
+          tree['known_leaf_totals']['count']==8 and tree['excluded_branches']==10 and
+          tree['references']['items'][0]['path']==['HM-00.exb','HM-00-02.exb'] and
+          tree['assembly_tree']['count']==tree['row_occurrences'] and tree['material_totals']['count']>0,tree)
+    output = working/'分类交付'
+    opts = dict(folder_path=str(assembly),output_folder=str(output),organize='kind',include_catalog=False)
+    plan = await call('caxa_prepare_delivery',**opts)
+    check(plan['state']=='preview' and not output.exists(),plan)
+    done = await call('caxa_prepare_delivery',**opts,preview_id=plan['preview_id'])
+    check(done['state']=='delivery_verified' and done['published'] and len(done['drawings'])==len(originals),done)
+    copies = list(output.rglob('*.exb'))
+    check(len(copies)==len(originals) and (output/'总装候选/HM-00.exb').is_file() and
+          {p.name:sha(p) for p in copies}==originals and
+          {p.name:sha(p) for p in assembly.glob('*.exb')}==originals,'Missing, changed or misplaced EXB')
+    print('Project: 18 intact copies, assembly tree, material totals and reverse reference OK',flush=True)
+
+
 async def verify(args, tmp):
     root = tmp / 'CAXA-MCP-Portable'
     with ZipFile(args.archive) as z:
@@ -61,7 +109,9 @@ async def verify(args, tmp):
     with TemporaryFile(mode='w+',encoding='utf-8') as logs:
         async with stdio_client(endpoint,errlog=logs) as (read,write), ClientSession(read,write) as session:
             handshake = await session.initialize()
-            names = {t.name for t in (await session.list_tools()).tools}
+            tools = {t.name:t for t in (await session.list_tools()).tools}
+            check_project_tools(tools)
+            names = set(tools)
             check(len(names) == args.tools and {'caxa_resize_native_circles','caxa_edit_bom_rows','caxa_import_bom_excel','caxa_replace_frame_template',
                   'caxa_apply_title_template','caxa_replace_notes','caxa_transform_profile','caxa_inspect_papers',
                   'caxa_review_pdf','caxa_publish_plot_set','caxa_compare_usage','caxa_search_projects',
@@ -78,6 +128,8 @@ async def verify(args, tmp):
                 check(host['service']['manifest_consistent'] and Path(host['service']['directory'])==root,host)
                 check(status['service']==host['service'] and status['service']['tool_count']==len(names),status)
             check(status['service']['expected_crx']=='1.5' and status['plot_pdf']['available'], status['plot_pdf'])
+            check(status['service']['crx_manifest_matches'] and status['service']['crx_sha256']==crx and
+                  status['print_session']['bundled_crx']==str(root/'crx/CaxaNativeControl.crx'), 'Wrong CRX location or hash')
             check(Path(status['plot_pdf']['executable'])==root/'runtime/python.exe',status['plot_pdf'])
             check((root/'examples/engineering-rules.json').is_file(), 'Missing rule example')
             sample_pdf = working/'校验样本.pdf'
@@ -121,17 +173,7 @@ async def verify(args, tmp):
                 check(not response.isError and response.content[-1].type=='image' and
                       response.structuredContent['highlighted']==[120,121],str(response.content)[:250])
                 print('Review: 1 diameter note, 8 labels, comparison and MCP image verified',flush=True)
-            if 'caxa_analyze_assembly' in names:
-                assembly = working/'整机 样图'
-                assembly.mkdir()
-                for src in (args.samples/'S00-000').glob('*.exb'):
-                    shutil.copyfile(src,assembly/src.name)
-                tree=await call('caxa_analyze_assembly',folder_path=str(assembly),root_number='HM-00',
-                                machines=2,where_used='HM-00-02-0201')
-                check(tree['state']=='assembly_partial' and tree['file_count']==18 and
-                      tree['known_leaf_totals']['count']==8 and tree['excluded_branches']==10 and
-                      tree['references']['items'][0]['path']==['HM-00.exb','HM-00-02.exb'],tree)
-                print('Assembly: 18 files, 8 known groups, 10 excluded branches, reverse reference OK',flush=True)
+            await verify_project(call, working, args.samples)
             if args.excel:
                 xlsx=working/'明细统计.xlsx'
                 report = await call('caxa_export_bom_excel',file_path=str(hm),output_path=str(xlsx))
