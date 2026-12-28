@@ -630,7 +630,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 **打印接入和分批任务（源码版）**
 
-1. 调用 `caxa_status()` 查看 `print_session.next_action`。若需要加载插件，便携包可从 `bundled_crx` 取得随包模块路径。版本匹配只表示握手版本一致，不能证明加载的是同一份二进制文件。
+1. 调用 `caxa_status()` 查看 `print_session.next_action`。源码版从 `candidate_crx` 查看本地候选模块，便携版只在服务版本、工具数量及 CRX 摘要符合清单时返回 `bundled_crx`。`check_package` 表示应先核对解压目录，`locate_crx` 表示找不到本地候选模块。`service.crx_sha256` 检查的是磁盘文件，`print_session.version_matches` 只检查握手版本，两者都不能证明实际加载的是同一份二进制文件。
 2. 如需切换工作图，调用 `caxa_launch(print_work_drawing="<已保存的 EXB 绝对路径>")`。仅在唯一图板和已连接 CRX 上切换，保留原图，不自动保存、关闭弹窗或更改自动加载设置。查看 `work_drawing_ready`，打印前再检查 `print_session`。
 3. 在 `caxa_publish_plot_set` 预览和执行中指定相同的 `max_prints`（1–128），限制本轮新打印页数。省略时一次执行到结束。返回 `paused` 时看 `printed_this_run`、`remaining_prints` 和 `next_file`。可停止在此处，下次使用原输出目录重新预览、确认，可调整额度。复用、恢复不占额度。仅 `batch_verified` 表示全套发布完成。
 4. 另一个客户端可用 `caxa_status(plot_output_folder="<输出目录绝对路径>")` 只读查询。`checkpoint_pages` 是已有断点的页码，不包含直接复用的旧版页面。`pending` 是未完成记录，不能据此重印。`manifest_found` 仅表示读到了交付清单，未重新验证 PDF。

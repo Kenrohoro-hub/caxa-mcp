@@ -1,4 +1,5 @@
 """Read-only installation, dependency and actual CRX capability checks."""
+import hashlib
 import importlib.metadata
 import os
 import platform
@@ -30,17 +31,45 @@ def _packages():
     return versions
 
 
-def status(host, crx, names):
-    root = Path(__file__).resolve().parents[1]
+def _installation(root, tool_count):
+    """Check the local module file, never infer which binary a running host loaded."""
     manifest = root / 'BUILD-INFO.txt'
+    bundled = root / 'crx' / 'CaxaNativeControl.crx'
+    portable = manifest.exists() or bundled.parent.exists() or (root / 'runtime' / 'python.exe').is_file()
+    module = bundled if portable else root / 'build' / 'native-2027-candidate' / bundled.name
     build = {}
-    if manifest.is_file() and manifest.stat().st_size < 4096:
-        build = dict(line.split(': ', 1) for line in manifest.read_text('ascii',errors='replace').splitlines() if ': ' in line)
-    service = {'version': __version__, 'tool_count': len(names), 'directory': str(root),
+    digest = None
+    try:
+        if manifest.is_file() and manifest.stat().st_size < 4096:
+            lines = manifest.read_text('ascii').splitlines()
+            values = dict(line.split(': ', 1) for line in lines)
+            if len(values) == len(lines):
+                build = values
+        if (module.is_file() and module.resolve(strict=True) == module and
+                0 < module.stat().st_size <= 32 * 1024 * 1024):
+            digest = hashlib.sha256(module.read_bytes()).hexdigest()
+    except (OSError, ValueError, RuntimeError):
+        pass
+    matches = bool(digest and digest == build.get('CRX SHA256', '').lower()) if portable else None
+    consistent = (matches and build.get('Service version') == __version__ and
+                  build.get('MCP tools') == str(tool_count)) if portable else None
+    service = {'version': __version__, 'tool_count': tool_count, 'directory': str(root),
                'executable': sys.executable, 'python': platform.python_version(),
                'build_commit': build.get('Server commit'), 'expected_crx': '1.5',
-               'manifest_consistent': (build.get('Service version') == __version__ and
-                                       build.get('MCP tools') == str(len(names))) if build else None}
+               'manifest_consistent': consistent, 'crx_sha256': digest, 'crx_manifest_matches': matches}
+    return service, dict(bundled_crx=str(module) if consistent else None,
+                         candidate_crx=str(module) if digest and not portable else None)
+
+
+def status(host, crx, names):
+    service, paths = _installation(Path(__file__).resolve().parents[1], len(names))
+    load_step, load_reason = 'load_crx', '请加载随包 CRX。'
+    if service['manifest_consistent'] is False:
+        load_step, load_reason = 'check_package', '便携包清单或 CRX 文件不匹配，请核对完整解压目录，不要加载该文件。'
+    elif paths['candidate_crx']:
+        load_reason = '源码版未连接 CRX，可核对 candidate_crx 指向的本地候选模块。'
+    elif not paths['bundled_crx']:
+        load_step, load_reason = 'locate_crx', '未找到配套 CRX，请检查候选构建或完整便携包。'
     packages = _packages()
     try:
         excel = {'runtime_found': True, 'executable': str(reports._node())}
@@ -59,7 +88,7 @@ def status(host, crx, names):
             reason = '缺少 ezexb 读取组件。'
         elif requirements:
             if not crx.get('plugin_connected') or crx.get('state') != 'ready':
-                reason = {'host_not_running':'请先启动电子图板 2027。', 'plugin_not_connected':'请加载随包 CRX。',
+                reason = {'host_not_running':'请先启动电子图板 2027。', 'plugin_not_connected':load_reason,
                           'installation_not_found':'未找到电子图板，请检查 CAXA_PATH。',
                           'host_not_unique_or_unverified':'未能唯一确认目标图板。',
                           'unsupported_host_version':'原生功能需要电子图板 2027 x64。'}.get(crx['state'],crx['state'])
@@ -107,17 +136,15 @@ def status(host, crx, names):
     add('replace_frame', 'inspect_design_copy', 'replace_frame_copy')
     actions['offline_bom_excel'] = {'available': excel['runtime_found'] and actions['offline_exb']['available'],
                                     'reason': excel.get('reason') or actions['offline_exb']['reason']}
-    module = root / 'crx' / 'CaxaNativeControl.crx'
     printing = actions['batch_print_pdf']
     step = 'ready' if printing['available'] else {
-        'host_not_running':'launch_caxa', 'plugin_not_connected':'load_crx',
+        'host_not_running':'launch_caxa', 'plugin_not_connected':load_step,
         'print_document_missing':'open_saved_work_drawing',
         'print_document_unsaved':'switch_to_saved_work_drawing',
         'print_dialog_active':'resolve_dialog',
         'host_not_unique_or_unverified':'verify_host',
     }.get(printing.get('code',crx['state']),'check_requirements')
-    session = dict(next_action=step,reason=printing['reason'],
-                   bundled_crx=str(module) if module.is_file() else None,
+    session = dict(next_action=step, reason=printing['reason'], **paths,
                    version_matches=crx.get('plugin_version')==service['expected_crx'] if crx.get('plugin_connected') else None)
     return {**host, 'service': service, 'crx': crx, 'print_session':session, 'packages': packages, 'excel': excel, 'profile_pdf': pdf, 'plot_pdf': plot,
             'information_component': _info_component(), 'actions': actions,

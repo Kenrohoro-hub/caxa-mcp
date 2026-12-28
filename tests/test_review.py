@@ -10,6 +10,42 @@ from caxa_mcp import __version__, design, exb_workflow as exb, health, locator, 
 
 
 class HealthTests(TestCase):
+    def test_source_candidate_and_bundled_crx_are_distinct(self):
+        import hashlib
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            candidate = root/'build/native-2027-candidate/CaxaNativeControl.crx'
+            candidate.parent.mkdir(parents=True)
+            candidate.write_bytes(b'source')
+            service, paths = health._installation(root, 64)
+            self.assertEqual(paths, dict(bundled_crx=None, candidate_crx=str(candidate)))
+            self.assertIsNone(service['manifest_consistent'])
+            bundled = root/'crx'/candidate.name
+            bundled.parent.mkdir()
+            bundled.write_bytes(b'package')
+            digest = hashlib.sha256(b'package').hexdigest().upper()
+            manifest = root/'BUILD-INFO.txt'
+            correct = f'Service version: {__version__}\nMCP tools: 64\nCRX SHA256: {digest}\n'
+            manifest.write_text(correct, encoding='ascii')
+            service, paths = health._installation(root, 64)
+            self.assertTrue(service['manifest_consistent'])
+            self.assertEqual(paths, dict(bundled_crx=str(bundled), candidate_crx=None))
+            for data in ('', correct*2, correct.replace('64','32'), 'malformed'):
+                manifest.write_text(data, encoding='ascii')
+                service, paths = health._installation(root, 64)
+                self.assertFalse(service['manifest_consistent'])
+                self.assertFalse(any(paths.values()))
+            manifest.write_text(correct, encoding='ascii')
+            bundled.write_bytes(b'changed')
+            with patch.object(health, '__file__', str(root/'caxa_mcp/health.py')), \
+                    patch.object(health, '_packages', return_value={'ezexb':'0.3.4'}):
+                result = health.status({}, {'state':'plugin_not_connected'}, list(range(64)))
+            self.assertFalse(result['service']['crx_manifest_matches'])
+            self.assertEqual(result['print_session']['next_action'], 'check_package')
+            self.assertIsNone(result['print_session']['bundled_crx'])
+            self.assertIsNone(result['print_session']['candidate_crx'])
+            self.assertIn('不要加载', result['actions']['sync_bom_from_titles']['reason'])
+
     def test_print_work_drawing_requires_same_host_and_rechecks_window(self):
         from caxa_mcp import server
         with TemporaryDirectory() as tmp, patch.object(server,'controller') as controller, \
