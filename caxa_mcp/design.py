@@ -230,7 +230,7 @@ def _replace_frame(expected, after, saved):
                               old_fields=[f['name'] for f in old], new_fields=[f['name'] for f in new])
 
 
-def _row_edit(expected, links, action, insert_at, values, serial_order, delete_serial, plain_2d):
+def _row_edit(expected, links, action, insert_at, values, serial_order, delete_serial, plain_2d, sort_by=None):
     rows = expected['data_rows']
     serials = _serials(expected)
     headers = expected['bom']['headers']
@@ -240,6 +240,21 @@ def _row_edit(expected, links, action, insert_at, values, serial_order, delete_s
         raise ValueError('Cannot restructure a table with sign-off columns.')
     old_order = [r['values'][serial] for r in rows]
     change = dict(action=action, old_order=old_order, verified_callouts=len(links))
+    if sort_by is not None:
+        if action != 'sort' or serial_order is not None or sort_by not in ('serial','code','name','material'):
+            raise ValueError('自动排序仅用于 sort，不能同时指定 serial_order。')
+        if sort_by not in cols or any(not row['values'][cols[sort_by]].strip() for row in rows):
+            raise ValueError('排序列缺失、有歧义或含空值。')
+
+        def sort_key(row):
+            value = row['values'][cols[sort_by]].strip()
+            if sort_by == 'serial':
+                return int(sheets._display_serial(value))
+            return [int(s) if i % 2 else s.casefold() for i,s in enumerate(re.split('([0-9]+)', value))]
+
+        serial_order = [row['values'][serial] for row in sorted(rows, key=sort_key)]
+        change['sort_by'] = sort_by
+        change['sort_header'] = headers[cols[sort_by]]
     linked = {key for link in links for key in link['row_ids']}
     if action == 'insert':
         if (not values or serial_order is not None or delete_serial is not None or plain_2d
@@ -390,13 +405,32 @@ def caxa_resize_native_circles(file_path: str, output_path: str, space_name: str
 
 
 def caxa_replace_frame_template(file_path: str, output_path: str, space_name: str, file_revision: str,
-                                template_path: str, preview_id: str | None = None) -> dict[str, Any]:
+                                template_path: str | None = None, preview_id: str | None = None,
+                                templates_by_paper: dict[str, str] | None = None) -> dict[str, Any]:
     """Preview a blank, same-size .cfm on a disposable single-page EXB copy (CAXA 2027 + CRX 0.9).
 
     Use the saved revision from caxa_inspect_native_design and an absolute template path. Checks frame
     definition line bounds. Preserves nonempty matching fields, refusing sign-off or missing fields.
+    可改传 templates_by_paper，如 {"A3-landscape":"...cfm","A4-portrait":"...cfm"}。
+    按 CRX 读取的单页标准图幅和方向选择，缺少精确匹配会停止。
     Repeat with preview_id to publish a new EXB. Does not verify rendering or replace the title block.
     """
+    if (template_path is None) == (templates_by_paper is None):
+        raise ValueError('请指定一个图框模板或一份按幅面映射表。')
+    if templates_by_paper is not None:
+        from . import plot_pdf
+        if not file_revision or not templates_by_paper or any(
+                not re.fullmatch(r'A[0-4]-(landscape|portrait)', key) for key in templates_by_paper):
+            raise ValueError('需要源图版本和标准图幅方向键，例如 A3-landscape。')
+        _, data, _ = _source(file_path, file_revision)
+        receipt, _ = native.sheet_copy(data, design='inspect_paper_copy')
+        if receipt['state'] != 'sheet_read':
+            return dict(receipt, published=False, phase='inspect_paper_copy')
+        paper = plot_pdf._paper(receipt)
+        key = f"{paper['paper']}-{paper['orientation']}"
+        if key not in templates_by_paper:
+            raise ValueError(f'缺少 {key} 图框模板。')
+        template_path = templates_by_paper[key]
     return _edit_copy(file_path, output_path, space_name, file_revision, preview_id,
                       'replace_frame_copy', template_path=template_path)
 
@@ -405,14 +439,17 @@ def caxa_edit_bom_rows(file_path: str, output_path: str, space_name: str, file_r
                        action: Literal['insert', 'sort', 'delete'], insert_at: int | None = None,
                        values: dict[str, str] | None = None, serial_order: list[str] | None = None,
                        delete_serial: str | None = None, plain_2d: StrictBool = False,
-                       preview_id: str | None = None) -> dict[str, Any]:
+                       preview_id: str | None = None,
+                       sort_by: Literal['serial','code','name','material'] | None = None) -> dict[str, Any]:
     """Preview a plain 2D EXB BOM edit; repeat with preview_id for a new copy (CAXA 2027 + CRX 0.9 + ezexb).
 
     First inspect_native_design with include_links=true. Insert at 1-based insert_at with values by exact
     headers (unique serial including any $, name, quantity; no new leader). Sort by complete serial_order.
+    或用 sort_by 自动升序，serial 为序号，code 为编号，name 为名称，material 为材料。
+    数字段按数值比较，同值保留原顺序，序号跟随原行，预览核对 new_order。
     For delete, supply exact delete_serial and only set plain_2d=true if confirmed ordinary 2D: rebuild
     discards merge/3D import metadata. Cannot delete linked or last rows. Checks displayed cells, row IDs
     and part-number links; does not renumber, modify unsaved edits or support hidden/merged rows.
     """
     return _edit_copy(file_path, output_path, space_name, file_revision, preview_id, 'edit_rows_copy',
-                      row_args=(action, insert_at, values, serial_order, delete_serial, plain_2d))
+                      row_args=(action, insert_at, values, serial_order, delete_serial, plain_2d, sort_by))

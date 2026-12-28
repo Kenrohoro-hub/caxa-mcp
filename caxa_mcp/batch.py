@@ -70,7 +70,7 @@ def _selection(root, recursive, files):
         if name not in paths or name in selected:
             raise ValueError(f'Select each exact relative EXB path once: {key!r}')
         if set(patch) - FilePatch.__annotations__.keys():
-            raise ValueError('Use only title_fields, frame_fields, clear_title_fields, clear_frame_fields or bom.')
+            raise ValueError('Use only title_fields, frame_fields, role_fields, clear_title_fields, clear_frame_fields or bom.')
         selected[name] = (paths[name], patch)
     if not selected:
         raise ValueError('Select at least one EXB file.')

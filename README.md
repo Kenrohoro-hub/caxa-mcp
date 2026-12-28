@@ -42,7 +42,7 @@
 
 > 原生 EXB 写入不是直接修改二进制文件，而是由 CAXA 官方 CRX 在独立数据库/工作副本中执行并通过 MCP 读回核验。第一次接入时请先调用 `caxa_status`，确认 `plugin_connected=true`、`state=ready`。
 
-> **当前候选源码**：MCP `1.7.0.dev0` / CRX `1.5`，仍为 `64` 个工具。候选包已通过 A3/A4 横竖版整图、按幅面合订和增量打印实测。后续源码增加打印窗口预检和断点清理恢复，尚未重新打包。详见[验收记录](native/README.md)。
+> **当前开发源码**：MCP `2.0.0.dev0` / CRX `1.5`，仍为 `64` 个工具。项目目录、装配树、材料与重量汇总、分类交付等新功能尚未打包。下文 Windows 候选包仍是 `1.7.0.dev0`，其打印实测不能替代新版验收。详见[验收记录](native/README.md#当前进度与验收)。
 
 ## 📸 效果展示 (Showcase)
 
@@ -182,7 +182,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 | `book_by_paper` | 默认 `false`。开启后按幅面各出一本，如 `PDF/A3/A3合订.pdf`、`PDF/A4/A4合订.pdf`；平放时分册也放输出根目录。各册保持选图顺序，不拆横竖版。 |
 | `book_name` | 可选，如 `全套图纸.pdf`。根目录另存一本，包含筛选后所有图纸。可与分册同时使用；单张 PDF 仍保留。 |
 
-**使用条件**：候选服务 1.7.0.dev0 和 CRX 1.5，运行一个空闲的中文版 CAXA 电子图板 2027 x64，保留一个已打开的图页。检查 `caxa_status.actions.batch_print_pdf.available`。需本机已有 `pypdf`、`pypdfium2` 和 `Pillow` 的 Python；可将 `CAXA_REPORT_PYTHON` 指向其 `python.exe`。不启动图板也能从 `caxa_status.plot_pdf` 单独检查整图 PDF 组件。未指定解释器时，先检查默认报表环境，再试 MCP 自身的 Python；若已指定则只检查指定路径，不自动换用其他环境。组件可用不代表驱动和保存框实测通过。旧版 1.4 便携包没有这个入口。
+**使用条件**：当前源码或 1.7 候选包配 CRX 1.5，运行一个空闲的中文版 CAXA 电子图板 2027 x64，保留一个已保存的空闲工作图。检查 `caxa_status.actions.batch_print_pdf.available`。需本机已有 `pypdf`、`pypdfium2` 和 `Pillow` 的 Python；可将 `CAXA_REPORT_PYTHON` 指向其 `python.exe`。不启动图板也能从 `caxa_status.plot_pdf` 单独检查整图 PDF 组件。未指定解释器时，先检查默认报表环境，再试 MCP 自身的 Python；若已指定则只检查指定路径，不自动换用其他环境。组件可用不代表驱动和保存框实测通过。旧版 1.4 便携包没有这个入口。
 
 1. Agent 首次调用预览，核对扫描数 `scanned_count`、实际输出图数 `file_count`、图幅统计 `paper_counts`、跳过清单 `skipped`、每张 `paper_mm`、方向及 `output_path`。`books[].pages` 从 1 起对应筛选后 `drawings` 的顺序；无匹配图纸时返回 `no_matching_paper`，不打印。按已指定要求自动核对后，原参数加 `preview_id` 调用。预览不打印、不建输出目录。更改文件（包括跳过的文件）、范围、顺序或位置需重新预览。遇到目标重名、已有同名 PDF、多图页、加长或自定义图幅会停止，不覆盖、不猜纸型。
 2. 图板依次打开临时副本、显示打印与保存对话框、关闭副本并切回原图。不要同时操作图板。批量期间临时关闭驱动的自动打开 PDF 选项，原来开启时逐张恢复；图板可能记住最近的纸张和打印选项。不读取未保存改动，不写原图。
@@ -247,6 +247,8 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 开发版 `caxa_prepare_delivery` 先列出每份原件、交付名、复核提示、附件和阻止原因。输入、输出都传绝对路径，目标必须是输入目录以外**尚不存在**的新目录。核对全部条目后，原样重复参数并补上 `preview_id`。成功以 `state="delivery_verified"` 且 `published=true` 为准。整批复制的是已保存的 EXB 原字节，不填写字段、不改窗口、不覆盖已有文件。
 
+普通 EXB 交付可用 `organize="kind"` 按总装候选、部装、零件、待核对分目录，指定 `root_number` 后把根图放在“选定装配”。`organize="source"` 配合 `recursive=true` 保留原目录层次，适合不同目录有同名图的工程。默认 `flat` 平放。目标重名会拦截，不自动改名。系列轮廓和附件输出仅支持 `flat`。
+
 **整理已有工程**：例如“把这批图按图号和图名另存，图号、图名、材料都要有，明细数量无法解析或重复序号就停，先给我看清单”。
 
 ```json
@@ -299,7 +301,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 | 操作 | 工具及参数示例 | 限制与检查 |
 | --- | --- | --- |
 | 增行 | `caxa_edit_bom_rows`：`action="insert"`，`insert_at=2`，`values={"序号":"9","代号":"HM-9","名称":"试制件","数量":"1","材料":"Q235"}` | 位置从 1 开始。按原表头传文本，序号唯一且保留原有 `$` 前缀习惯。必填序号、名称和正数量，成对重量列可给单重，自动计算总重。不会自动画新引线。 |
-| 排序 | `caxa_edit_bom_rows`：`action="sort"`，`serial_order=["2","1","3","4","5","6","7","8"]` | 提供**全部**原始序号，每项一次；整行和原生行标识一起移动，图上的序号和明细中的图号均不变。 |
+| 排序 | `caxa_edit_bom_rows`：`action="sort"`，`sort_by="code"` 按编号自然升序，也可选 `serial` 序号、`name` 名称、`material` 材料 | 或改传 `serial_order` 列出全部原始序号，每项一次。整行和原生行标识一起移动，序号和图号均不改写。 |
 | 删行 | `caxa_edit_bom_rows`：`action="delete"`，`delete_serial="9"`，`plain_2d=true` | 仅在确认是普通二维明细表后使用。通过重建表保留其他行标识，会丢弃合并及三维导入记录。不得用于关联三维数据。拒绝有引线的行、最后一行、隐藏或合并行。 |
 | 换图框 | `caxa_replace_frame_template`：`template_path` 为同幅面同方向空白 `.cfm` 绝对路径（不超过 8 MiB） | 比较图框定义中直接直线的外接范围与指纹，不凭界面图幅值判断。保留同名非空值，字段重名、已有签批值、缺失需保留的字段、引入新文字或范围变化时停止。空字段可能随模板改变，预览对照 `old_fields` 与 `new_fields`。不替换标题栏。 |
 | 改独立圆径 | `caxa_resize_native_circles`：`edits=[{"index":1,"center":[10,20,0],"old_diameter":8,"new_diameter":9}]` | 每次 1–16 个。使用本次读取的 1 起始编号、完整三维圆心和原直径，按图中单位，不四舍五入。不改块内圆、锁定、冻结或关闭图层。**不会同步修订尺寸文字、技术要求或约束**，应单独复核。 |
@@ -388,6 +390,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 将同样两项期望值传给 `caxa_prepare_delivery` 并指定新输出目录，可在交付前强制核对；任一不符或无法核实就停止，查看各图 `blocked` 和 `field_problems`。无需再填 `block_issues`，不修改任何字段。`source="series"` 不支持此核对。
 
 - `caxa_check_drawing_set` 要求一个明确的绝对目录，默认只检查本层。省略 `output_path` 即只读返回结果，不依赖工作簿组件。文件夹核对不会改图、改名、补图号或替用户保存。`offline` 读取显示缓存；`native_file` 通过 CRX 0.7 逐个读取已保存文件，宿主未连接、回执不确定时停止，不自动切换来源。
+- `project_index` 给出图纸分类、总装候选及当前范围内未找到引用的零件候选。`drawings[].parents` 列出直接上级，`direct_links` 按表和原行分页列出引用。候选依赖本次扫描范围，不等于图纸多余或可以删除。
 - 以可见标题栏的图号为依据，不用文件名补空值。图号去除两端空白并忽略大小写，保留前导零。对照明细的代号、图号等明确列，按**直接引用**检查，不把明细序号或型号当图号。不累计跨装配层级用量。文件名不同、重复图号、名称或材料文字不同仅列作核对线索，不判断牌号是否等效。
 - `matched` 表示唯一图号匹配，仍可能有文字差异。`filename_only` 表示只有同名文件，`multiple_matches` 表示未能唯一定位，`unmatched` 只表示本次范围内没有匹配图号，不等于确认缺件。明确外购、标准件、配套来源及常见标准代号单列，不当作缺图。
 - `scan_complete` 表示是否走完指定目录，不表示完整解码。看 `state`、`read_count`、`review_required`、`issues` 及各图 `diagnostics`。多页、读图失败、隐藏表、无法定位的行和列歧义等会标为 `drawing_set_partial`。没有读到表不证明图中没有表。问题数按提示统计，一行可能有多项提示。
@@ -501,7 +504,9 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 例如：“把这个目录里的图纸按标题栏和图框字段分组，拿我指定的样图作参照。列出缺少、新增、重名和不可填的字段，把‘院校名称’也识别为单位。先给我报告，不修改图纸。”
 
-`caxa_scan_titleblock_templates` 只读取已保存的单页 EXB。将占位符换成绝对路径。下面的 `reference_file` 是输入目录中的相对路径，`output_path` 是新的对比报告，可省略：
+`caxa_scan_titleblock_templates` 只读取已保存的单页 EXB。可另传 `template_folder`，从 `template_library` 分页查看该目录内的 `.chd` 标题栏和 `.cfm` 图框及内容摘要。清单不代表模板适配。`caxa_replace_frame_template` 可用 `templates_by_paper` 代替单一 `template_path`，例如 `{"A3-landscape":"<模板目录>/A3横.cfm","A4-portrait":"<模板目录>/A4竖.cfm"}`。只用与原图幅面及方向完全匹配的模板，仍需试装和核验。
+
+将占位符换成绝对路径。下面的 `reference_file` 是输入目录中的相对路径，`output_path` 是新的对比报告，可省略：
 
 ```json
 {
@@ -594,7 +599,9 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 `caxa_analyze_assembly(folder_path, root_number, machines=2, where_used="HM-00-02-0201")` 只读目录中已保存的 EXB，默认本层、离线，可选 `recursive=true` 或 `source="native_file"`。根图按标题栏图号唯一匹配，不按文件名猜。`known_leaf_totals` 按代号、单位、类别、名称、材料和配套文件分别汇总，不把中间组件重复计入零件。`references` 返回所选根图下该代号出现的路径和原行；路径中断处不推断下级。`issues` 中 `excluded=true` 的分支不计入小计，名称或材料差异单列。`assembly_partial` 表示仅部分可读或仍有待核项，不能当采购清单。未写单位不推定具体单位，不转换单位。
 
-沿用目录限制；最多 32 级、8192 次明细展开。三类结果分别分页，后续请求按各自 `next_offset` 和最初的 `revision`，保持其他输入不变。不会修改图纸或切换窗口。首页可选 `output_path` 指向新的 `.xlsx` 文件，导出完整的统计范围、已知末级用量、待核对和可选的反查路径。工作簿不受当前页大小限制，超过 Excel 精度的用量按原文保存。翻页省略输出路径。
+`assembly_tree` 保留每次引用的层级路径、原行和展开数量。`material_totals` 按来源、材料、数量单位和重量单位分组，只累计可确认的末级行。单重须来自成对的单重、总重列。`unspecified` 表示原表未标重量单位，不当作千克。无有效单重，或原总重与单套数量乘单重不一致时，只计数量。`weight_differs` 也可能是原表显示精度不同，不会自动改图。
+
+沿用目录限制，最多 32 级、8192 次明细展开。各类结果分别分页，后续请求按各自 `next_offset` 和最初的 `revision`，保持其他输入不变。不会修改图纸或切换窗口。首页可选 `output_path` 指向新的 `.xlsx` 文件，导出统计范围、已知末级用量、待核对、装配树、材料汇总和可选的反查路径。工作簿不受当前页大小限制，超过 Excel 精度的用量按原文保存。翻页省略输出路径。
 
 ## Windows x64 便携包
 
@@ -701,7 +708,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_export_bom_edit_excel` | 导出可回写明细和零件图核对结果 | `folder_path`、`output_path`、`files`、`recursive` |
 | `caxa_import_bom_excel` | 预览差异、核算总重、按图号联动标题栏，确认后发布新副本和报告 | `folder_path`、`workbook_path`、`output_folder`、`files`、`recursive`、`sync_titles`、`preview_id` |
 | `caxa_export_bom_excel` | 将已保存的 EXB 明细表及材料、采购分类导出为新 Excel | `file_path`、`output_path`、`space_name`、`source`、`table_index`、`revision` |
-| `caxa_scan_titleblock_templates` | 按标题栏与图框字段分组、比对参照图、为各组准备导表参数 | `folder_path`、`reference_file`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
+| `caxa_scan_titleblock_templates` | 按字段分组、比对参照图、查看模板库 | `folder_path`、`reference_file`、`template_folder`、`aliases`、`files`、`recursive`、`source`、`output_path`、`offset`、`limit`、`revision` |
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_batch_print_pdf` | [整图打印、按幅面归档和合订](#exb-批量打印-pdf) | `folder_path`、`output_folder`、`group_by_paper`、`recursive`、`files`、`paper_sizes`、`book_by_paper`、`book_name`、`preview_id` |
@@ -714,15 +721,15 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_audit_project` | 只读工程审图和规则阻断检查 | `folder_path`、`rules_path`、`recursive`、`source` |
 | `caxa_compare_usage` | 比较两版工程的用量和明细差异 | `before_folder`、`after_folder`、`root_number`、`machines`、`source` |
 | `caxa_check_profile` / `caxa_transform_profile` | 检查或预览变换原生二维轮廓 | 检查：`file_path`、`file_revision`、`tolerance`；变换另用 `output_path`、`indices`、`operation`、`origin`、`value`、`preview_id` |
-| `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`required_fields`、`expected_title_fields`、`expected_frame_fields`、`block_issues`、`profile_formats`、`preview_id` |
+| `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`organize`、`required_fields`、`expected_title_fields`、`expected_frame_fields`、`block_issues`、`profile_formats`、`preview_id` |
 | `caxa_renumber_drawing_set` | [整套联动改图号](#整套图号联动修改)，含图框、装配明细编号、目录和可选整图 PDF | `folder_path`、`output_folder`、`number_map` 或 `old_prefix` + `new_prefix`、`recursive`、`naming`、`include_catalog`、`include_pdf`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏、图框和明细核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`expected_title_fields`、`expected_frame_fields`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
-| `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
+| `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`role_fields`、`aliases`、`stage_mark`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_batch_convert_exb_version` | 通过官方 CRX 批量另存 EXB 到指定支持版本 | `folder_path`、`output_folder`、`target_version`、`files`、`recursive`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`preview_id` |
 | `caxa_inspect_native_design` | 读取磁盘 EXB 的直接圆、图框线范围、数据行及可选序号关联 | `file_path`、`include_links`、`file_revision`、`offset`、`limit` |
-| `caxa_edit_bom_rows` | 单页二维表增行、排序、删除无引线行 | [通用参数](#原生明细行图框模板与圆径)、`action`、`insert_at`、`values`、`serial_order`、`delete_serial`、`plain_2d` |
-| `caxa_replace_frame_template` | 试装同幅面模板并另存 | [通用参数](#原生明细行图框模板与圆径)、`template_path` |
+| `caxa_edit_bom_rows` | 单页二维表增行、排序、删除无引线行 | [通用参数](#原生明细行图框模板与圆径)、`action`、`insert_at`、`values`、`serial_order`、`sort_by`、`delete_serial`、`plain_2d` |
+| `caxa_replace_frame_template` | 试装同幅面模板并另存 | [通用参数](#原生明细行图框模板与圆径)、`template_path` 或 `templates_by_paper` |
 | `caxa_resize_native_circles` | 直接修改独立圆直径并另存 | [通用参数](#原生明细行图框模板与圆径)、`edits` |
 | `caxa_inspect_exb` | 离线读取 EXB 的独立圆 | `file_path`；可选 `space_id`、`window`、`diameter`、`layer`、`offset`、`limit` |
 | `caxa_prepare_exb_hole_resize` | 准备改径工作副本；可用 CRX 打开副本，不编辑图元 | `file_path`、`output_path`、`source_revision`、`centers`、`old_diameter`、`new_diameter`；可选 `open_in_caxa` |

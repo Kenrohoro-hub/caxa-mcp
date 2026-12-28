@@ -206,10 +206,12 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
                           profile_units: Literal['mm'] | None = None, preview_id: str | None = None,
                           expected_title_fields: dict[str, str] | None = None,
                           expected_frame_fields: dict[str, str] | None = None,
-                          root_number: str | None = None, rules_path: str | None = None) -> dict:
+                          root_number: str | None = None, rules_path: str | None = None,
+                          organize: Literal['flat','source','kind'] = 'flat') -> dict:
     """Preview a NEW folder of byte-identical EXBs, 图纸目录.xlsx and changes.json. Repeat with preview_id.
 
     root_number 可仅提取一套装配及其可确认下级，缺件或循环拦截；rules_path 指定企业规则 JSON，有错误不交付。
+    organize=source 保留原目录层次，kind 按总装候选、部装、零件、待核对分目录；默认 flat 平放。
     Single-page saved drawings only. No UI edits, printing, overwrites or partial publication. Optional
     expected_template_id, required title fields (number implies unique), block_issues from check_drawing_set.
     expected_title_fields / expected_frame_fields 必须与原字段逐格一致；空字符串要求字段存在且为空，无法核实则不交付。
@@ -220,6 +222,8 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     PDF. Not full-sheet conversion or a CAXA plot.
     """
     root, output = batch._folders(folder_path, output_folder)
+    if organize not in ('flat','source','kind') or (organize != 'flat' and (profile_formats or source == 'series')):
+        raise ValueError('图纸目录整理仅支持普通 EXB 交付，请选择 flat、source 或 kind。')
     enterprise = engineering._policy(rules_path)
     if (source == 'series' or profile_formats) and (root_number is not None or enterprise):
         raise ValueError('装配提取或企业审图不能使用轮廓重建模式。')
@@ -257,6 +261,8 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
         if unresolved:
             return dict(state='delivery_blocked',published=False,reason='unresolved_assembly',issues=unresolved,
                         confirmed_files=scope)
+    if organize == 'kind':
+        drawing_set._project_index(scan['drawings'], scan['parts'])
     if enterprise:
         audit = engineering.audit(scan,enterprise,source,scope)
         if audit['counts'].get('error'):
@@ -302,6 +308,16 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
             row['blocked'].extend(k for k in blockers if k in issues[name] and k not in row['blocked'])
         try:
             target = batch._filename(path.name, drawing, 'ambiguous_title' in row['flags'], naming)
+            if organize == 'source':
+                parent = Path(name).parent
+                for component in parent.parts:
+                    batch._validate_name(component)
+                target = (parent / target).as_posix()
+            elif organize == 'kind':
+                group = {'root_candidate':'总装候选', 'subassembly':'部装', 'part':'零件', 'unresolved':'待核对'}[row['kind']]
+                if scope and name == scope[0]:
+                    group = '选定装配'
+                target = f'{group}/{target}'
             row['output_name'] = target
             key = target.casefold()
             if key in used:
@@ -335,6 +351,8 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
     policy = dict(source=source, recursive=recursive, naming=naming, required_fields=required,
                   expected_template_id=expected_template_id, block_issues=blockers, include_catalog=include_catalog,
                   profile_formats=formats, profile_units=profile_units, series_revision=series_revision)
+    if organize != 'flat':
+        policy['organize'] = organize
     if enterprise:
         policy.update(audit=audit, rules=enterprise.model_dump())
     if scope:

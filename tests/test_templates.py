@@ -9,6 +9,20 @@ class TemplateTests(BatchFixture):
     def scan(self, **args):
         return templates.caxa_scan_titleblock_templates(str(self.root), **{'source': 'native_file', **args})
 
+    def test_local_template_library_is_paged_and_revision_bound(self):
+        title = self.root/'a.chd'
+        title.write_bytes(b'title')
+        (self.root/'b.cfm').write_bytes(b'frame')
+        options = dict(template_folder=str(self.root),limit=1)
+        first = self.scan(**options)
+        self.assertEqual(first['template_library']['count'],2)
+        self.assertEqual(first['template_library']['items'][0]['kind'],'title')
+        second = self.scan(**options,offset=1,revision=first['revision'])
+        self.assertEqual(second['template_library']['items'][0]['kind'],'frame')
+        title.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'Restart'):
+            self.scan(**options,offset=1,revision=first['revision'])
+
     def test_structure_not_text_order_or_section_overlap_drives_groups(self):
         self.sheets['B']['title'].reverse()
         for s in self.sheets.values():

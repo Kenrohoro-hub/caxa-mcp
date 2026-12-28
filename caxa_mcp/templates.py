@@ -194,17 +194,20 @@ def caxa_scan_titleblock_templates(folder_path: str, reference_file: str | None 
                                     aliases: dict[str, list[str]] | None = None, files: list[str] | None = None,
                                     recursive: bool = False, source: Literal['offline', 'native_file'] = 'offline',
                                     output_path: str | None = None, offset: int = 0, limit: int = 5,
-                                    revision: str | None = None) -> dict[str, Any]:
+                                    revision: str | None = None, template_folder: str | None = None) -> dict[str, Any]:
     """Group saved EXBs by readable title/frame field structure, NOT visual layout. Never edits drawings.
 
     Optional reference_file is an exact relative path in the selection. Compare names, counts and availability,
     not contents. aliases adds exact local names for title roles number/name/material/company or frame registration.
     Review each group's export_args, then add a fresh output_path for caxa_export_titleblocks_excel. Ambiguous
     roles are omitted. Optional new .xlsx report is NOT an editable import. Page groups with revision, no output_path.
+    template_folder 可指定模板库目录，列出该目录下 .chd 标题栏与 .cfm 图框文件及内容摘要。
+    文件名仅供选取，安装前由模板应用工具试装并核验。
     """
     if offset < 0 or not 1 <= limit <= 20 or (offset and (not revision or output_path is not None)):
         raise ValueError('Use limit 1–20 and the original revision without output_path for later pages.')
     root, selection, names = folder(folder_path), scope(files, source), _aliases(aliases)
+    library = _library(template_folder) if template_folder is not None else None
     selected = batch._selection(root, recursive, selection)
     if reference_file is not None:
         reference_file = reference_file.replace('\\', '/')
@@ -252,10 +255,14 @@ def caxa_scan_titleblock_templates(folder_path: str, reference_file: str | None 
     all_groups = list(groups.values())
     stamp = exb._revision(json.dumps([str(root), recursive, source, reference_file, names, versions, drawings,
                                      list(groups)], sort_keys=True).encode())
+    if library is not None:
+        stamp = exb._revision(json.dumps([stamp, library], sort_keys=True).encode())
     if revision is not None and revision != stamp:
         raise ValueError('Drawing set, reference or aliases changed. Restart the template scan.')
 
     def unchanged():
+        if library is not None and _library(template_folder) != library:
+            raise ValueError('模板库已变化，请重新扫描。')
         if root.resolve(strict=True) != root or batch._selection(root, recursive, selection).keys() != selected.keys():
             raise ValueError('Drawing set changed. Restart the template scan.')
         for filename, version in versions.items():
@@ -271,4 +278,23 @@ def caxa_scan_titleblock_templates(folder_path: str, reference_file: str | None 
                 source=source, reference_file=reference_file, scope='readable_field_schema_not_visual_layout',
                 revision=stamp, file_count=len(selected), grouped_count=len(selected)-len(errors), errors=errors,
                 partial_offline_reads=[r['file'] for r in drawings if r.get('partial')],
-                groups=sheets._page(all_groups, offset, limit), **receipt)
+                groups=sheets._page(all_groups, offset, limit),
+                template_library=sheets._page(library, offset, limit) if library is not None else None, **receipt)
+
+
+def _library(template_folder):
+    from . import design
+    root = folder(template_folder)
+    results = []
+    for index, path in enumerate(drawing_set._entries(root)):
+        if index >= 4096:
+            raise ValueError('模板目录条目超过 4096，请缩小范围。')
+        suffix = path.suffix.lower()
+        if suffix not in ('.chd', '.cfm'):
+            continue
+        if len(results) >= 256:
+            raise ValueError('模板库单次最多扫描 256 个模板。')
+        data = design._template(path, extension=suffix)
+        results.append(dict(kind='title' if suffix == '.chd' else 'frame', path=str(path),
+                            name=path.name, revision=exb._revision(data)))
+    return sorted(results, key=lambda item: item['name'].casefold())

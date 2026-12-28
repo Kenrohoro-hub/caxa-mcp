@@ -157,12 +157,17 @@ def _read_parts(sheet, drawing, parts):
             drawing.setdefault('table_flags', []).append((index, 'invalid_table'))
             continue
         columns, ambiguous = sheets._columns(headers, rows)
+        weights = sheets._weight_columns(headers)
         stats = sheets._statistics(headers, rows)
         missing, duplicates = set(stats['unresolved_quantity_rows']), set(stats['duplicate_serial_rows'])
         if ambiguous:
             drawing.setdefault('table_flags', []).append((index, 'ambiguous_columns'))
         for i, row in enumerate(rows, 1):
             part = reports._part(row, columns, ambiguous)
+            if weights and row is not None:
+                part['unit_weight'] = (row[weights[0]] or '').strip()
+                part['total_weight'] = (row[weights[1]] or '').strip()
+                part['weight_unit'] = 'kg' if 'kg' in headers[weights[0]].casefold() else 'unspecified'
             flags = []
             if i in duplicates:
                 flags.append('duplicate_serial')
@@ -170,6 +175,35 @@ def _read_parts(sheet, drawing, parts):
                 flags.append('invalid_quantity')
             parts.append({**part, 'file': drawing['file'], 'owner': drawing, 'table_index': index,
                           'row': i, 'row_resolved': row is not None, 'flags': flags})
+
+
+def _project_index(drawings, parts):
+    """Classify by confirmed direct links. Keep possible references out of orphan candidates."""
+    parents = defaultdict(set)
+    possible = set()
+    for part in parts:
+        if part['match'] == 'matched':
+            parents[part['candidates'][0]].add(part['file'])
+        else:
+            possible.update(part['candidates'])
+    roots, isolated, kinds = [], [], Counter()
+    for drawing in drawings:
+        name = drawing['file']
+        drawing['parents'] = sorted(parents[name])
+        if ('unreadable' in drawing['flags'] or drawing.get('table_flags') or
+                {'missing_number', 'ambiguous_title', 'duplicate_number'}.intersection(drawing['flags'])):
+            kind = 'unresolved'
+        elif drawing['is_assembly']:
+            kind = 'subassembly' if parents[name] else 'root_candidate'
+            if kind == 'root_candidate':
+                roots.append(dict(file=name, number=drawing['number']))
+        else:
+            kind = 'part'
+            if not parents[name] and name not in possible:
+                isolated.append(name)
+        drawing['kind'] = kind
+        kinds[kind] += 1
+    return dict(kind_counts=dict(kinds), root_candidates=roots, unreferenced_part_candidates=isolated)
 
 
 def _workbook(drawings, parts, issues, source):
@@ -189,6 +223,11 @@ def _workbook(drawings, parts, issues, source):
              'rows': [[p['file'], p['table_index']+1, p['row'], p.get('serial'), p.get('code'), p.get('name'),
                        p.get('material'), p['category'], _LABELS[p['match']], '；'.join(p['candidates']), labels(k for k in p['flags'] if k != p['match'])]
                       for p in parts]}]
+    if drawings and 'kind' in drawings[0]:
+        titles = {'root_candidate':'总装候选','subassembly':'部装','part':'零件','unresolved':'待核对'}
+        tabs[1]['headers'].extend(['图纸类型','直接引用本图的装配'])
+        for row, drawing in zip(tabs[1]['rows'], drawings):
+            row.extend([titles[drawing['kind']], '；'.join(drawing['parents'])])
     return {'tabs': [t for t in tabs if t['rows']]}
 
 
@@ -306,6 +345,8 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
                            expected_frame_fields: dict[str, str] | None = None) -> dict:
     """Check saved EXB title numbers and direct BOM references in one folder. No edits or renames.
 
+    project_index 列出总装候选、部装、零件和当前范围内未发现引用的零件候选。parents 为直接上级。
+    direct_links 按原表和行分页，保留编号、序号、匹配结果和候选文件。
     expected_title_fields / expected_frame_fields 按模板原名逐格核对，空字符串要求字段存在且为空。
     field_check_counts 按图统计，不将缺失、重名或读不到的字段当作空白。校验的是所选来源，不核实图面排版。
     Default is offline and non-recursive. native_file requires CRX 0.7. Up to 128 single-page files,
@@ -323,6 +364,7 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
     if not scan['scan_complete']:
         return scan
     drawings, parts = scan['drawings'], scan['parts']
+    index = _project_index(drawings, parts)
     issues, stamp = scan['issues'], scan['revision']
     if revision is not None and revision != stamp:
         raise ValueError('Drawing set changed. Restart with a new revision.')
@@ -347,6 +389,7 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
     return {'state': 'drawing_set_partial' if partial else 'drawing_set_checked', 'folder_path': str(root), **audit,
             'source': source, 'recursive': recursive, 'scope': 'saved_direct_references_only',
             'revision': stamp, 'file_count': len(drawings), 'read_count': len(drawings)-flags['unreadable'],
+            'project_index': index, 'direct_links': sheets._page(parts, offset, limit),
             'bom_row_count': len(parts), 'match_counts': dict(Counter(p['match'] for p in parts)),
             'issue_counts': dict(flags), 'issues': sheets._page(issues, offset, limit), 'drawings': drawings,
             'scan_complete': True, 'offline_cache': scan['offline_cache'], 'review_required': bool(issues), **receipt}

@@ -106,6 +106,21 @@ class NativeDesignTests(TestCase):
     def frame(self, key=None):
         return design.caxa_replace_frame_template(**self.args, template_path=str(self.tpl), preview_id=key)
 
+    def test_exact_paper_map_requires_measured_size_and_orientation(self):
+        self.after = deepcopy(self.sheet)
+        self.after['frame_lines'].append([[0, 0, 0], [4, 0, 0]])
+        paper = dict(state='sheet_read',paper_count=1,paper_code=6030,direction=6100,longer=0,paper_mm=[420,297])
+        self.mock.side_effect = lambda *a, **kw: ((paper,None) if kw['design']=='inspect_paper_copy'
+                                                  else self.crx(*a,**kw))
+        options = {'A3-landscape':str(self.tpl),'A4-portrait':'unused.cfm'}
+        call = design.caxa_replace_frame_template
+        preview = call(**self.args,templates_by_paper=options)
+        self.assertEqual(preview['change']['template_path'],str(self.tpl))
+        paper.update(direction=6110,paper_mm=[297,420])
+        with self.assertRaisesRegex(ValueError,'A3-portrait'):
+            call(**self.args,templates_by_paper=options,preview_id=preview['preview_id'])
+        self.assertFalse(self.out.exists())
+
     def test_template_digest_and_automatically_preserved_values(self):
         self.after = deepcopy(self.sheet)
         self.after['frame_lines'].append([[0, 0, 0], [4, 0, 0]])
@@ -151,6 +166,22 @@ class NativeDesignTests(TestCase):
             self.assertEqual(saved, b'restored')
             with self.assertRaisesRegex(ValueError, 'frame'):
                 design._verify(original, result)
+
+    def test_natural_code_sort_keeps_serial_and_link_identity(self):
+        self.sheet['bom']['headers'].append('编号')
+        for i, code in enumerate(('RS-10','RS-2')):
+            self.sheet['bom']['rows'][i].append(code)
+            self.sheet['data_rows'][i]['values'].append(code)
+        args = [self.links,'sort',None,None,None,None,False]
+        payload, info = design._row_edit(self.sheet,*args,sort_by='code')
+        self.assertEqual(info['sort_header'],'编号')
+        self.assertEqual(info['new_order'],['2','1'])
+        self.assertEqual(payload,'model\nsort\n1 0')
+        self.assertEqual([r['id'] for r in self.sheet['data_rows']],[102,101])
+        with self.assertRaises(ValueError):
+            design._row_edit(self.sheet,*args,sort_by='material')
+        _, info = design._row_edit(self.sheet,*args,sort_by='serial')
+        self.assertEqual(info['new_order'],['1','2'])
 
     def test_row_edits_preserve_ids_and_compute_total(self):
         values = {'序号': '3', '名称': '垫圈', '数量': '3', '单件': '0.1'}

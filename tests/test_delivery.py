@@ -47,6 +47,26 @@ class DeliveryTests(TestCase):
         defaults = dict(folder_path=str(self.source), output_folder=str(self.dest), include_catalog=False)
         return delivery.caxa_prepare_delivery(**{**defaults, **options}, preview_id=key)
 
+    def test_project_folder_layout_is_bound_to_preview_and_preserves_bytes(self):
+        other = self.source/'总成二'/self.part.name
+        other.parent.mkdir()
+        other.write_bytes(b'EXB2')
+        self.assertEqual(self.run_tool(recursive=True)['state'],'delivery_blocked')
+        args = dict(recursive=True,organize='source')
+        preview = self.run_tool(**args)
+        self.assertFalse(self.dest.exists())
+        result = self.run_tool(preview['preview_id'],**args)
+        self.assertTrue(result['published'])
+        self.assertEqual((self.dest/'总成二'/self.part.name).read_bytes(),b'EXB2')
+        self.assertEqual((self.dest/self.part.name).read_bytes(),b'EXB1')
+
+    def test_organize_by_kind(self):
+        preview = self.run_tool(organize='kind')
+        with self.assertRaisesRegex(ValueError,'Preview again'):
+            self.run_tool(preview['preview_id'],organize='flat')
+        self.run_tool(preview['preview_id'],organize='kind')
+        self.assertEqual((self.dest/'零件'/self.part.name).read_bytes(),b'EXB1')
+
     def test_copy_schema_and_title_policy(self):
         options = dict(naming='number_name', required_fields=['number', 'name', 'material'])
         preview = self.run_tool(**options)

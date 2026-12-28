@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from caxa_mcp import assembly, sheets
+from caxa_mcp import assembly, drawing_set, sheets
 from tests.test_drawing_set import snapshot
 
 
@@ -41,6 +41,55 @@ class AssemblyTests(TestCase):
         (self.root/'B.exb').write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError,'changed'):
             self.analyze(machines=3,where_used='C',revision=r['revision'])
+
+    def test_index_and_tree_preserve_repeated_paths_and_exclude_assembly_weight(self):
+        self.records['D'] = snapshot('D')
+        for key, weights in [('A',['99','0.5']), ('B',['0.5'])]:
+            table = self.records[key]['tables'][0]
+            table['headers'].extend(['单重(kg)','总重(kg)'])
+            for cells, weight in zip(table['rows'], weights):
+                cells.extend([weight,''])
+        result = self.analyze(machines=3)
+        nodes = result['assembly_tree']['items']
+        self.assertEqual([(n['branch'],n['expanded_quantity']) for n in nodes],
+                         [('1','6'),('1.1','18'),('2','12')])
+        self.assertEqual(result['material_totals']['items'][0]['known_weight'],'15.0')
+        self.assertEqual(result['missing_weight_occurrences'],0)
+        check = drawing_set.caxa_check_drawing_set(str(self.root))
+        index = check['project_index']
+        self.assertEqual(index['root_candidates'],[dict(file='A.exb',number='A')])
+        self.assertEqual(index['unreferenced_part_candidates'],['D.exb'])
+        self.assertEqual(index['kind_counts'],{'root_candidate':1,'subassembly':1,'part':2})
+        self.assertEqual(check['drawings'][2]['parents'],['A.exb','B.exb'])
+        self.assertEqual(check['direct_links']['count'],3)
+
+    def test_tree_retains_excluded_rows_and_missing_weights(self):
+        self.records['B']=snapshot('B',[row('A','1'),row('C','?','2')])
+        result = self.analyze()
+        nodes = result['assembly_tree']['items']
+        self.assertEqual([n.get('issue') for n in nodes],[None,'cycle','invalid_quantity',None])
+        self.assertEqual(result['missing_weight_occurrences'],1)
+        self.assertIsNone(result['material_totals']['items'][0]['known_weight'])
+
+    def test_weight_conflict_excludes_only_weight_not_quantity(self):
+        table = self.records['B']['tables'][0]
+        table['headers'].extend(['单件','总计'])
+        table['rows'][0].extend(['0.35','1.050'])
+        result = self.analyze(machines=2)
+        self.assertEqual(result['assembly_tree']['items'][1]['expanded_weight'],'4.20')
+        for reported in ('1.0','待定'):
+            table['rows'][0][-1] = reported
+            result = self.analyze(machines=2)
+            self.assertEqual(result['state'],'assembly_partial')
+            self.assertEqual(result['known_leaf_totals']['items'][0]['known_quantity'],'20')
+            self.assertEqual(result['excluded_branches'],0)
+            self.assertEqual(result['issues']['items'][0]['calculated_weight'],'1.05')
+            self.assertEqual(result['issue_counts'],{'weight_differs':1})
+            self.assertNotIn('expanded_weight',result['assembly_tree']['items'][1])
+            group = next(g for g in result['material_totals']['items'] if g['weight_unit']=='unspecified')
+            self.assertEqual(group['conflicting_weight_occurrences'],1)
+            self.assertEqual(group['missing_weight_occurrences'],0)
+            self.assertIsNone(group['known_weight'])
 
     def test_unresolved_branch_is_not_a_zero_or_a_leaf(self):
         self.records['B']=snapshot('B',[row('A','1'),row('C','?','2'),row('C','0','3')])
