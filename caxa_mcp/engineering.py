@@ -245,7 +245,7 @@ def caxa_compare_usage(before_folder:str,after_folder:str,root_number:str,machin
                        after_root_number:str|None=None,source:Literal['offline','native_file']='offline',
                        recursive:bool=False,renumber_manifest:str|None=None,output_path:str|None=None,
                        offset:int=0,limit:int=50,revision:str|None=None) -> dict:
-    """按整机台数比较两版多级末级用量。分类、材料、单位分别列出，不换算，不是采购指令。
+    """按整机台数比较两版多级末级用量。分类、材料、单位、规格和型号分别列出，不换算，不是采购指令。
 
     可给改号清单或新版根图号，未解析分支不计入已知小计并单列。可另存新 .xlsx，分页带 revision。
     """
@@ -281,11 +281,11 @@ def caxa_compare_usage(before_folder:str,after_folder:str,root_number:str,machin
                 code=row['code']
                 if not n and row['file']:
                     code=history.get(code.casefold(),{}).get('number',code)
-                key=(code,row['name'],row['material'],row['unit'],row['category'])
+                key=(code,row['name'],row['material'],row['unit'],row['category'],tuple(row['specifications']))
                 totals[key][n]+=Decimal(row['known_quantity'])
         for key,(a,b) in sorted(totals.items()):
             if a!=b:
-                changes.append(dict(zip(('code','name','material','unit','category','before','after','delta'),
+                changes.append(dict(zip(('code','name','material','unit','category','specifications','before','after','delta'),
                                         (*key,format(a,'f'),format(b,'f'),format(b-a,'f')))))
     def check():
         if project_diff._history(renumber_manifest)[1]!=digest:
@@ -295,8 +295,9 @@ def caxa_compare_usage(before_folder:str,after_folder:str,root_number:str,machin
     check()
     receipt={'published':False}
     if output_path:
-        report=dict(tabs=[dict(name='已知用量差量',headers=['编号','名称','材料','单位','来源','原用量','新用量','增减'],
-                               rows=[list(i.values()) for i in changes]),
+        report=dict(tabs=[dict(name='已知用量差量',headers=['编号','名称','材料','单位','来源','原用量','新用量','增减','规格与型号'],
+                               rows=[[i['code'],i['name'],i['material'],i['unit'],i['category'],i['before'],
+                                      i['after'],i['delta'],assembly._spec_text(i)] for i in changes]),
                           dict(name='核算范围',headers=['原根图号','新根图号','台数','说明'],rows=[[root_number,new_root,machines,'仅已知用量，未核分支未计入；不可直接用于采购。']]),
                           dict(name='待核对',headers=['版本','原因','路径','明细行','是否排除'],rows=[[i['side'],i['issue'],' → '.join(i['path']),i.get('row'),'是' if i['excluded'] else '否'] for i in issues])])
         receipt=reports._save_excel(reports._output(output_path),report,check)

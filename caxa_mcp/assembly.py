@@ -42,6 +42,7 @@ def _expand(drawings, parts, root_number, machines, where_used, tree=None):
             child = part['candidates'][0] if state == 'matched' else None
             node = dict(row, branch=branch, level=len(branch), parent_file=file, target=child,
                         name=part.get('name',''), material=part.get('material',''), category=category,
+                        specifications=part.get('specifications', []),
                         flags=part['flags'], kind='excluded')
             if tree is not None:
                 tree.append(node)
@@ -99,11 +100,11 @@ def _expand(drawings, parts, root_number, machines, where_used, tree=None):
                 else:
                     node['expanded_weight'] = format(Decimal(weight)*subtotal,'f')
             # Preserve unmatched unit strings and conflicting metadata as separate totals.
-            key = code,unit,category,part.get('name',''),part.get('material',''),child
+            key = code,unit,category,part.get('name',''),part.get('material',''),child,tuple(node['specifications'])
             totals[key] += subtotal
             if child:
                 visited.add(child)
-    items=[dict(code=k[0],unit=k[1],category=k[2],name=k[3],material=k[4],file=k[5],
+    items=[dict(code=k[0],unit=k[1],category=k[2],name=k[3],material=k[4],file=k[5],specifications=list(k[6]),
                 known_quantity=format(q,'f')) for k,q in sorted(totals.items(),key=lambda kv:kv[0][:5])]
     return root,items,warnings,references,visited,edges
 
@@ -133,6 +134,10 @@ def _summarize_tree(tree):
     return groups, sum(missing.values())
 
 
+def _spec_text(row):
+    return '；'.join(f'{label}：{value}' for label,value in row['specifications'])
+
+
 def _workbook(file, machines, where_used, source, stamp, items, issues, refs, unreadable, incomplete):
     names = {**drawing_set._LABELS, 'unresolved_assembly': '装配明细不可用', 'cycle': '循环引用',
              'missing_code': '缺少代号', 'depth_limit': '层级超限', 'metadata_differs': '名称或材料不同',
@@ -148,9 +153,9 @@ def _workbook(file, machines, where_used, source, stamp, items, issues, refs, un
         {'name': '统计范围', 'headers': ['根图', '整机台数', '读取方式', '反查代号', '未计入分支', '使用限制', '版本'],
          'rows': [[file, machines, '离线显示缓存' if source == 'offline' else '原生已保存图页', where_used,
                    sum(i['excluded'] for i in issues), '仅已知末级小计，不换算单位，不可直接用于采购。', stamp]]},
-        {'name': '已知末级用量', 'headers': ['代号', '名称', '材料', '来源类别', '单位', '已知数量', '配套图'],
+        {'name': '已知末级用量', 'headers': ['代号', '名称', '材料', '来源类别', '单位', '已知数量', '配套图','规格与型号'],
          'rows': [[i['code'], i['name'], i['material'], i['category'], i['unit'], quantity(i['known_quantity']),
-                   i['file']] for i in items]},
+                   i['file'], _spec_text(i)] for i in items]},
         {'name': '待核对', 'headers': ['处理', '原因', '代号', '引用路径', '表序号', '原行', '序号', '原数量', '单位', '说明'],
          'rows': [['未计入' if i['excluded'] else '需复核', names.get(i['issue'], i['issue']), i.get('code'),
                    ' → '.join(i['path']), i['table_index'] + 1 if 'table_index' in i else None,
@@ -175,6 +180,7 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
     """Expand one saved EXB assembly by title number; report known leaf quantities, issues and reference paths.
 
     assembly_tree 按层级路径展示每次引用和展开数量。material_totals 按来源、材料和单位分别统计。
+    standard_part_totals 是末级用量的子集，区分明确标记和代号候选，分别保留规格、型号和采购来源。
     仅末级行参与重量小计，unspecified 表示原表未标重量单位。缺失单重或原总重不符时仅计数量。
     machines is 1–100000. Specify where_used for occurrences of an exact code within this root. No
     filename inference or unit conversion. Unresolved quantities and cycles are excluded and reported.
@@ -203,6 +209,9 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
         file,items,issues,refs,visited,edges = _expand(scan['drawings'],scan['parts'],root_number.strip(),
                                                        machines,where_used.strip() if where_used else None,tree)
         groups, missing_weight = _summarize_tree(tree)
+    standards = [dict(item, basis='explicit' if item['category']=='标准件' else 'code_candidate')
+                 for item in items if item['category']=='标准件' or
+                 (not item['file'] and drawing_set._STANDARD.match(item['code']))]
     unreadable=[d['file'] for d in scan['drawings'] if 'unreadable' in d['flags']]
     incomplete=[d['file'] for d in scan['drawings'] if d['file'] in visited and d.get('note')]
     if output:
@@ -210,15 +219,19 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
         kinds = {'leaf':'末级','assembly':'部装','excluded':'未计入'}
         report['tabs'].extend([
             dict(name='装配树', headers=['层级路径','上级图纸','表序号','原行','序号','编号','名称','材料',
-                                     '类别','分支','单套数量','展开数量','单位','单重','原总重','展开重量','重量单位','关联文件','问题'],
+                                     '类别','分支','单套数量','展开数量','单位','单重','原总重','展开重量','重量单位','关联文件','问题','规格与型号'],
                  rows=[[n['branch'],n['parent_file'],n['table_index']+1,n['row'],n['serial'],n['code'],
                         n['name'],n['material'],n['category'],kinds[n['kind']],n['quantity'],n.get('expanded_quantity'),
                         n['unit'],n.get('unit_weight'),n.get('total_weight'),n.get('expanded_weight'),n.get('weight_unit'),
-                        n['target'],n.get('issue')] for n in tree]),
+                        n['target'],n.get('issue'),_spec_text(n)] for n in tree]),
             dict(name='材料汇总',headers=['来源类别','材料','数量单位','已知数量','重量单位','已知重量','缺有效单重行次','总重待核行次'],
                  rows=[[g['category'],g['material'],g['unit'],g['known_quantity'],g['weight_unit'],g['known_weight'],
                         g['missing_weight_occurrences'],g['conflicting_weight_occurrences']]
                        for g in groups])])
+        if standards:
+            report['tabs'].append(dict(name='标准件核对',headers=['判定依据','代号','名称','规格与型号','材料','来源类别','单位','已知数量'],
+                rows=[['明细标注' if r['basis']=='explicit' else '代号候选',r['code'],r['name'],_spec_text(r),
+                       r['material'],r['category'],r['unit'],r['known_quantity']] for r in standards]))
         receipt = reports._save_excel(output, report, lambda: drawing_set._unchanged(root, recursive, scan, verify_content=True))
     else:
         drawing_set._unchanged(root, recursive, scan)
@@ -227,6 +240,7 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
                 source=source,root_file=file,machines=machines,revision=stamp,offline_cache=scan['offline_cache'],file_count=len(scan['drawings']),
                 row_occurrences=edges,issue_counts=dict(Counter(i['issue'] for i in issues)),
                 assembly_tree=sheets._page(tree,offset,limit),material_totals=sheets._page(groups,offset,limit),
+                standard_part_totals=sheets._page(standards,offset,limit),
                 missing_weight_occurrences=missing_weight,
                 excluded_branches=sum(i['excluded'] for i in issues),unreadable_files=unreadable,
                 incomplete_reader_files=incomplete,known_leaf_totals=sheets._page(items,offset,limit),

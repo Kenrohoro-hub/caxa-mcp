@@ -158,12 +158,17 @@ def _read_parts(sheet, drawing, parts):
             continue
         columns, ambiguous = sheets._columns(headers, rows)
         weights = sheets._weight_columns(headers)
+        specs = sorted((label, i) for i,label in enumerate(map(sheets._header_key, headers))
+                       if label in ('规格','型号','规格型号','型号规格','规格/型号','型号/规格'))
         stats = sheets._statistics(headers, rows)
         missing, duplicates = set(stats['unresolved_quantity_rows']), set(stats['duplicate_serial_rows'])
         if ambiguous:
             drawing.setdefault('table_flags', []).append((index, 'ambiguous_columns'))
         for i, row in enumerate(rows, 1):
             part = reports._part(row, columns, ambiguous)
+            if specs and row is not None:
+                # Keep each column separately: a standard code alone does not identify the size.
+                part['specifications'] = [(label, (row[col] or '').strip()) for label,col in specs]
             if weights and row is not None:
                 part['unit_weight'] = (row[weights[0]] or '').strip()
                 part['total_weight'] = (row[weights[1]] or '').strip()

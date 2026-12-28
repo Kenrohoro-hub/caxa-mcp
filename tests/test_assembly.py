@@ -114,6 +114,26 @@ class AssemblyTests(TestCase):
         r=self.analyze(machines=3)
         self.assertEqual({i['unit']:i['known_quantity'] for i in r['known_leaf_totals']['items']},{'kg':'0.9','件':'6'})
 
+    def test_standard_candidates_are_a_subset_and_sizes_do_not_merge(self):
+        code = 'GB/T 70.1-2000'
+        self.records['A']=snapshot('A',[
+            row(code,'2','1','外购')+['M10','A'],row(code,'3','2','外购')+['M12','A'],
+            row(code,'1','3','外购')+['M10','B'],row(code,'1','4','外购')+['M10','A'],
+            row('ST-9','4','5','标准件')+['M10','A'],row('X','2','6','外购')+['M10','A'],
+            row(code,'?','7','外购')+['M16','A']])
+        self.records['A']['tables'][0]['headers'].extend(['规 格','型号'])
+        result=self.analyze(machines=2)
+        self.assertEqual(result['excluded_branches'],1)
+        self.assertEqual(result['known_leaf_totals']['count'],5)
+        standards=result['standard_part_totals']['items']
+        self.assertEqual(len(standards),4)
+        self.assertEqual([(r['code'],r['known_quantity']) for r in standards if r['basis']=='explicit'],[('ST-9','8')])
+        candidates=[r for r in standards if r['basis']=='code_candidate']
+        self.assertTrue(all(r['category']=='外购' for r in candidates))
+        amounts={(dict(r['specifications'])['规格'],dict(r['specifications'])['型号']):r['known_quantity']
+                 for r in candidates}
+        self.assertEqual(amounts,{('M10','A'):'6',('M10','B'):'2',('M12','A'):'6'})
+
     def test_unreadable_subassembly_and_hidden_table_not_counted(self):
         self.records['B']['tables'][0]['hidden']=True
         r=self.analyze()

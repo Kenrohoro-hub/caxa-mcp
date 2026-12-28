@@ -42,6 +42,14 @@ class EngineeringTests(TestCase):
         self.assertEqual(res['excluded_branches'],1)
         self.assertEqual(res['state'],'usage_partial')
 
+    def test_identical_quantities_with_new_size_are_not_a_zero_change(self):
+        for folder,size in ((self.src,'M10'),(self.new,'M12')):
+            self.put(folder,'A',[row('GB/T 41-2000','3','1','外购')+[size]])
+            self.records[folder/'A.exb']['tables'][0]['headers'].append('规格型号')
+        result=engineering.caxa_compare_usage(str(self.src),str(self.new),'A',2)
+        self.assertEqual({dict(r['specifications'])['规格型号']:r['delta'] for r in result['changes']['items']},
+                         {'M10':'-6','M12':'6'})
+
     def test_scope_copy_and_missing(self):
         args=dict(folder_path=str(self.src),output_folder=str(self.root/'齐套'),root_number='A',include_catalog=False)
         preview=delivery.caxa_prepare_delivery(**args)
