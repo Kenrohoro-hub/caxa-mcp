@@ -254,7 +254,7 @@ def caxa_batch_print_pdf(folder_path: str, output_folder: str | None = None, rec
                          book_name: str | None = None, preview_id: str | None = None,
                          paper_sizes: list[Literal['A0', 'A1', 'A2', 'A3', 'A4']] | None = None,
                          book_by_paper: StrictBool = False) -> dict:
-    """Preview full EXB plots, then repeat identical arguments with preview_id to print via CAXA 2027 CN + CRX 1.5.
+    """Preview full EXB plots, then repeat identical arguments with preview_id to print via CAXA 2027 CN + CRX 1.6.
 
     单页标准 A0–A4，自动横竖版，极限图形、自动填满，保留图板线宽颜色。默认源目录/PDF/A3、PDF/A4，
     output_folder 可指定绝对根目录；group_by_paper=false 平放。files 是按顺序的相对路径，子目录需 recursive。

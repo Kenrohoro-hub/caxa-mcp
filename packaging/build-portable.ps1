@@ -15,7 +15,7 @@ if (!(Test-Path -LiteralPath (Split-Path -Parent $output) -PathType Container)) 
 $python = (Resolve-Path -LiteralPath (Join-Path $root '.venv/Scripts/python.exe')).ProviderPath
 $crx = (Resolve-Path -LiteralPath (Join-Path $root 'build/native-2027-candidate/CaxaNativeControl.crx')).ProviderPath
 $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))
-if (!$binary.Contains('"plugin_version":"1.5"') -or !$binary.Contains('edit_rows_copy') -or !$binary.Contains('audit_links_copy') `
+if (!$binary.Contains('"plugin_version":"1.6"') -or !$binary.Contains('edit_rows_copy') -or !$binary.Contains('audit_links_copy') `
     -or !$binary.Contains('edit_bom_copy') -or !$binary.Contains('replace_frame_copy') `
     -or !$binary.Contains('draw_copy') -or !$binary.Contains('inspect_profile_copy') -or !$binary.Contains('draft_annotations') -or !$binary.Contains('explicit_clear') `
     -or !$binary.Contains('inspect_paper_copy') -or !$binary.Contains('plot_pdf_copy') `
@@ -23,7 +23,7 @@ if (!$binary.Contains('"plugin_version":"1.5"') -or !$binary.Contains('edit_rows
     -or !$binary.Contains('replace_title_copy') -or !$binary.Contains('transform_copy') -or !$binary.Contains('convert_version_copy') `
     -or !$binary.Contains('conversion_page_inventory') -or !$binary.Contains('plot_recovery_v2') `
     -or !$binary.Contains('inspect_title_copy') -or !$binary.Contains('profile_xy_guard')) {
-    throw 'CRX lacks required drawing operations. Build the 1.5 candidate before packaging.'
+    throw 'CRX lacks required drawing operations. Build the 1.6 candidate before packaging.'
 }
 $uv = (Get-Command uv -CommandType Application | Select-Object -First 1).Source
 
@@ -79,6 +79,7 @@ try {
         $modules = Join-Path $bundle 'crx'
         $null = [IO.Directory]::CreateDirectory($modules)
         Copy-Item -LiteralPath $crx -Destination $modules
+        Copy-Item -LiteralPath "$PSScriptRoot/manage-crx.cmd","$PSScriptRoot/maintenance.md" -Destination $bundle
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'run-app.cmd'), (Join-Path $PSScriptRoot 'check-env.cmd') -Destination $bundle
         $metadata = & $embeddedPython -B -c 'import asyncio, json, ezexb, win32pipe, pypdf, pypdfium2, reportlab; from caxa_mcp import __version__; from caxa_mcp.server import mcp; print(json.dumps([__version__,len(asyncio.run(mcp.list_tools()))]))'
         if ($LASTEXITCODE) { throw 'Embedded MCP metadata check failed.' }

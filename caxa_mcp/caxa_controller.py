@@ -195,27 +195,32 @@ class CAXAController:
             time.sleep(_POLL_INTERVAL)
 
     def _start(self, *args: str):
+        from .plugin_manager import startup_lock
         if not os.path.isfile(self.caxa_path):
             raise FileNotFoundError(f"CAXA executable not found at: {self.caxa_path}")
-        return subprocess.Popen(
-            [self.caxa_path, *args],
-            cwd=os.path.dirname(self.caxa_path),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        with startup_lock():
+            return subprocess.Popen(
+                [self.caxa_path, *args],
+                cwd=os.path.dirname(self.caxa_path),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
-    def launch(self, wait_seconds: float = 10.0) -> Dict[str, Any]:
+    def launch(self, wait_seconds: float = 10.0, *, startup_copy: Optional[str] = None) -> Dict[str, Any]:
         with _desktop_operation():
             pids, unverified = self.matching_processes()
             if not pids:
                 if unverified:
                     raise RuntimeError("Cannot verify the running CAXA process; no new instance was started.")
-                pids = [self._start().pid]
+                pids = [self._start(startup_copy).pid if startup_copy else self._start().pid]
             hwnd = self._wait_for(lambda: self.find_main_window(pids), wait_seconds)
             if hwnd:
                 self._activate(hwnd)
-            return self.get_status(hwnd)
+            result = self.get_status(hwnd)
+            if startup_copy and result['pids'] != pids:
+                raise RuntimeError('图板启动期间目标进程发生变化，请重新检测。')
+            return result
 
     @staticmethod
     def _document_name(title: str) -> str:

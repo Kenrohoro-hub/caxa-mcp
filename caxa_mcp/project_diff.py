@@ -2,7 +2,6 @@
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
-from typing import Literal
 
 from . import drawing_set, exb_workflow as exb, reports, review, sheets
 
@@ -182,7 +181,7 @@ def _workbook(changes, impacts, issues, source, revision):
         return '；'.join(map(str, v)) if isinstance(v, list) else v
     return {'tabs': [
         {'name': '对比范围', 'headers': ['来源', '变更项', '影响路径', '待核对', '版本', '说明'],
-         'rows': [['离线显示缓存' if source == 'offline' else '原生已保存图页', len(changes), len(impacts),
+         'rows': [[sheets._source_label(source), len(changes), len(impacts),
                    len(issues), revision, '按标题栏图号匹配；不核验全图几何。影响路径仅含可确认的引用。']]},
         {'name': '工程变更', 'headers': ['图号', '旧文件', '新文件', '区域', '字段或序号', '操作', '旧值', '新值', '变更列'],
          'rows': [[i['number'], i['before_file'], i['after_file'], labels[i['section']], i.get('key'),
@@ -198,7 +197,7 @@ def _workbook(changes, impacts, issues, source, revision):
 
 
 def caxa_compare_drawing_sets(before_folder: str, after_folder: str, recursive: bool = False,
-                              source: Literal['offline', 'native_file'] = 'offline', offset: int = 0,
+                              source: sheets.SavedSource = 'offline', offset: int = 0,
                               limit: int = 50, revision: str | None = None, output_path: str | None = None,
                               renumber_manifest: str | None = None) -> dict:
     """Compare two saved EXB folders by unique title number. No drawing edits or filename fallback.
@@ -208,7 +207,7 @@ def caxa_compare_drawing_sets(before_folder: str, after_folder: str, recursive: 
     on each side. Not a geometric comparison. Offline or CRX 0.7 native_file. Each side: 128 EXBs,
     4096 BOM rows. Optional new .xlsx on first page only. Page each list with offset and revision.
     """
-    if source not in ('offline', 'native_file') or offset < 0 or not 1 <= limit <= 200 or (offset and (not revision or output_path is not None)):
+    if source not in sheets.SAVED_SOURCES or offset < 0 or not 1 <= limit <= 200 or (offset and (not revision or output_path is not None)):
         raise ValueError('Use a saved source, limit 1–200, and revision without output_path when paging.')
     roots = [drawing_set._root(p) for p in (before_folder, after_folder)]
     if roots[0] == roots[1] or (recursive and (roots[0] in roots[1].parents or roots[1] in roots[0].parents)):
@@ -238,6 +237,7 @@ def caxa_compare_drawing_sets(before_folder: str, after_folder: str, recursive: 
         unchanged()
         receipt = {'published': False}
     return dict(state='comparison_partial' if issues else 'projects_compared', source=source, revision=stamp,
+                **drawing_set._file_sources(source, *scans),
                 before_folder=str(roots[0]), after_folder=str(roots[1]), recursive=recursive,
                 file_counts=[len(s['drawings']) for s in scans], offline_cache=[s['offline_cache'] for s in scans],
                 changed_numbers=changed, counts=dict(Counter(c.get('operation') if c['section']=='file' or c.get('operation')=='reference_updated' else c['section'] for c in changes)),

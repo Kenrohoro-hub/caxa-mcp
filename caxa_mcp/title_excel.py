@@ -34,7 +34,7 @@ def _stamp(headers, names, row, revision):
 
 def caxa_export_titleblocks_excel(folder_path: str, output_path: str, title_fields: list[str] | None = None,
                                   frame_fields: list[str] | None = None, files: list[str] | None = None,
-                                  recursive: bool = False, source: Literal['offline', 'native_file'] = 'offline',
+                                  recursive: bool = False, source: sheets.SavedSource = 'offline',
                                   expected_template_id: str | None = None) -> dict[str, Any]:
     """Export one editable row per saved single-page EXB to a NEW .xlsx. No CAD changes.
 
@@ -51,12 +51,15 @@ def caxa_export_titleblocks_excel(folder_path: str, output_path: str, title_fiel
     chosen = templates.DEFAULT_FIELDS if automatic else {'title': title_fields or [], 'frame': frame_fields or []}
     fields = [f'{label}：{key}' for label, section in templates.SECTIONS.items() for key in chosen[section]]
     _columns(_IDS + fields)
+    sources = {}
     versions, data, partial = {}, {}, []
     for name, (path, _) in selected.items():
         sheet = sheets._snapshot(str(path), None, source)
         if sheet['state'] != 'sheet_read':
             return {**sheet, 'file': name, 'published': False}
-        if source == 'native_file' and sheet.get('paper_count') != 1:
+        if source == 'auto':
+            sources[name] = sheet['source']
+        if sheet.get('source', source) == 'native_file' and sheet.get('paper_count') != 1:
             raise ValueError(f'{name}: select single-page EXB files only.')
         sections, values = templates.describe(sheet)
         if expected_template_id is not None and templates.template_id(sections) != expected_template_id:
@@ -86,7 +89,8 @@ def caxa_export_titleblocks_excel(folder_path: str, output_path: str, title_fiel
             batch._read_unchanged(path, versions[name])
 
     return {**reports._save_excel(output, report, unchanged), 'state': 'titleblocks_exported',
-            'source': source, 'file_count': len(rows), 'fields': fields, 'partial_offline_reads': partial}
+            'source': source, 'file_count': len(rows), 'fields': fields, 'partial_offline_reads': partial,
+            **({'file_sources': sources} if sources else {})}
 
 
 def _read_book(path):

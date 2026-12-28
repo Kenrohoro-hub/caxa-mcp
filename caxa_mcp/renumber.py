@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import StrictBool
 
-from . import batch, drawing_set, exb_workflow as exb, native, plot_pdf, reports, sheets
+from . import batch, batch_resume, drawing_set, exb_workflow as exb, native, plot_pdf, reports, sheets
 from .caxa_controller import _desktop_operation
 
 
@@ -150,7 +150,7 @@ def _catalog(rows):
 
 
 def _pdfs(stage, rows, attach, python):
-    with _desktop_operation(), TemporaryDirectory(prefix='caxa-number-plots-') as temp:
+    with TemporaryDirectory(prefix='caxa-number-plots-') as temp:
         folder = Path(temp).resolve(strict=True)
         for i, row in enumerate(rows):
             data = batch._read_unchanged(stage/row['output_name'], row['output_revision'])
@@ -165,23 +165,27 @@ def _pdfs(stage, rows, attach, python):
             attach(row['pdf_name'], pdf)
 
 
+@_desktop_operation()
 def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
                               number_map: dict[str, str] | None = None, old_prefix: str | None = None,
                               new_prefix: str | None = None, recursive: StrictBool = False,
                               naming: Literal['original', 'number', 'number_name'] = 'original',
                               include_catalog: StrictBool = True, include_pdf: StrictBool = False,
-                              preview_id: str | None = None) -> dict:
+                              preview_id: str | None = None, resume: StrictBool = False) -> dict:
     """整套联动改图号。只读已保存的单页 EXB，预览后以相同参数和 preview_id 另存到全新目录。
 
     传 number_map（旧图号到新图号），或 old_prefix + new_prefix（区分大小写的字面前缀）。按标题栏唯一图号
     匹配，同值图框和各级装配明细的编号/代号同步；不改序号、名称、备注，不按文件名猜测。复核整套内部引用以及改动装配的行标识、引线。
     默认附图纸目录和改号明细 Excel，始终附 changes.json。include_pdf=true 另印同名整图 PDF，需空闲图板。
     需要 CAXA 2027 + CRX 0.9（打印需中文版 1.3）。最多 128 张、256 MiB、4096 行。未知回执不得重发。
+    resume=true 在确认后保存 EXB 断点。中断后用原参数重新预览和确认，复用已核验副本。
+    源图或参数改变时须重新预览并另选输出目录。可选 PDF 仍使用现有打印回执保护。
     """
     root, output = batch._folders(folder_path, output_folder)
     if naming not in ('original', 'number', 'number_name'):
         raise ValueError('请选择 original、number 或 number_name。')
     _validate_rule(number_map, old_prefix, new_prefix)
+    checkpoint = batch_resume.Checkpoint(output)
     scan = drawing_set._scan(root, recursive, 'native_file', keep_sheets=True)
     if not scan['scan_complete']:
         return {**scan, 'phase': 'inspect'}
@@ -256,13 +260,18 @@ def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
             return _pdfs(stage, rows, attach, runtime['executable'])
 
     key = exb._revision(json.dumps(plan, sort_keys=True).encode())
+    if preview_id is not None and preview_id != key:
+        raise ValueError('图纸、编号规则或交付选项已变化，请重新预览。未发布。')
+    checkpoint.check(key)
     unchanged()
     if preview_id is None:
-        return dict(plan, state='preview', preview_id=key)
-    if preview_id != key:
-        raise ValueError('图纸、编号规则或交付选项已变化，请重新预览。未发布。')
+        return dict(plan, **checkpoint.summary(), state='preview', preview_id=key)
+    checkpoint = checkpoint if checkpoint.state is not None or resume else None
+    if checkpoint:
+        checkpoint.begin(key)
     failure = batch._publish_set(output, rows, jobs, unchanged, writer=sheets._write_verified,
-                                 report=policy, finalize=finalize)
+                                 report=policy, finalize=finalize, checkpoint=checkpoint)
     if failure:
-        return failure
-    return dict(plan, state='renumber_verified', published=True, references_verified=True)
+        return {**failure, **(checkpoint.summary() if checkpoint else {})}
+    return dict(plan, **batch._finish_checkpoint(checkpoint), state='renumber_verified', published=True,
+                references_verified=True)

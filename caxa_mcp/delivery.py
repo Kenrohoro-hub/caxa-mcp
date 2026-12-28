@@ -197,7 +197,7 @@ def _check_profile(read, expected):
 
 
 def caxa_prepare_delivery(folder_path: str, output_folder: str,
-                          source: Literal['offline', 'native_file', 'series'] = 'offline', recursive: StrictBool = False,
+                          source: Literal['offline', 'native_file', 'auto', 'series'] = 'offline', recursive: StrictBool = False,
                           naming: Literal['original', 'number', 'number_name'] = 'original',
                           required_fields: list[Literal['number', 'name', 'material']] | None = None,
                           expected_template_id: str | None = None, block_issues: list[str] | None = None,
@@ -237,10 +237,10 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
         raise ValueError('Unsupported delivery format or title field.')
     if set(blockers) - (drawing_set._LABELS.keys() - {'matched', 'external', 'standard'}):
         raise ValueError('Use issue codes from caxa_check_drawing_set.')
-    if source not in ('offline', 'native_file', 'series') or naming not in ('original', 'number', 'number_name'):
+    if source not in ('offline', 'native_file', 'auto', 'series') or naming not in ('original', 'number', 'number_name'):
         raise ValueError('Unsupported source or naming policy.')
     if formats and (source == 'offline' or profile_units != 'mm' or recursive):
-        raise ValueError('Use a single series folder, explicit mm and source series or native_file.')
+        raise ValueError('Use a single series folder, explicit mm and source series, auto or native_file.')
     if source == 'series':
         if not formats or naming != 'original' or required or expected_template_id is not None or blockers or rules:
             raise ValueError('Offline series proofs cannot check title fields, templates, names or BOM issues.')
@@ -330,7 +330,7 @@ def caxa_prepare_delivery(folder_path: str, output_folder: str,
                 digest, entities = series[name]
                 if digest != row['source_revision']:
                     raise ValueError('EXB no longer matches the series manifest.')
-                if source == 'native_file':
+                if source in ('native_file', 'auto'):
                     read = native_drawing.caxa_inspect_native_profile(str(path), digest)
                     if read.get('state') != 'profile_read':
                         return {**read, 'file': name, 'published': False, 'phase': 'profile_read'}

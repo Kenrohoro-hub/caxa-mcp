@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import re
-from typing import Literal
 
 from . import batch, design, drawing_set, exb_workflow as exb, native, plot_pdf, requirements, sheets
 
@@ -53,7 +52,7 @@ def caxa_inspect_papers(file_path:str,space_name:str|None=None,file_revision:str
 
 
 def caxa_search_projects(folders:list[str],query:str,recursive:bool=False,
-                         source:Literal['offline','native_file']='offline',include_notes:bool=False,
+                         source:sheets.SavedSource='offline',include_notes:bool=False,
                          offset:int=0,limit:int=50,revision:str|None=None) -> dict:
     """在 1–16 个工程的所有可读图页检索图号、图名、材料、图框和明细格，返回项目、图页、行列位置。
 
@@ -61,7 +60,7 @@ def caxa_search_projects(folders:list[str],query:str,recursive:bool=False,
     不可读或不完整单列。后续页传相同 revision，原生回执不明不重试。
     """
     if (not 1<=len(folders)<=16 or not query.strip() or not 1<=limit<=200 or offset<0 or offset and not revision
-            or source not in ('offline','native_file')):
+            or source not in sheets.SAVED_SOURCES):
         raise ValueError('请核对目录、非空查询及分页参数。')
     roots=[drawing_set._root(p) for p in folders]
     if len(set(roots))!=len(roots) or recursive and any(r in s.parents for r in roots for s in roots):
@@ -79,16 +78,28 @@ def caxa_search_projects(folders:list[str],query:str,recursive:bool=False,
             digests.append((str(path),digest))
             location=dict(root=str(root),file=str(path.relative_to(root)),file_revision=digest)
             try:
-                if source=='native_file':
+                reason=None
+                if source!='native_file':
+                    try:
+                        doc=exb._decode(data)
+                        if not doc.spaces or len(doc.spaces)>128:
+                            raise ValueError('无法确认可读图页。')
+                        pages=[sheets._offline_sheet(path,data,doc,p.name.value) for p in doc.spaces]
+                    except (ValueError,reader.ExbError):
+                        if source!='auto':
+                            raise
+                        reason='unsupported_offline'
+                    else:
+                        if source=='auto':
+                            reason=next(filter(None,map(sheets._fallback_reason,pages)),None)
+                        elif not doc.report.complete:
+                            issues.append(dict(location,issue='incomplete_reader'))
+                if source=='auto':
+                    location=sheets._auto_result(location,reason)
+                    digests[-1]+=(location['source'],)
+                if source=='native_file' or reason:
                     pages=[dict(space_name=p['space_name'],title=[dict(fields=p['title'] or [])],
                                 frame=[dict(fields=p['frame'] or [])],tables=[p['bom']] if p['bom'] else []) for p in _pages(data)]
-                else:
-                    doc=exb._decode(data)
-                    if not doc.spaces or len(doc.spaces)>128:
-                        raise ValueError('无法确认可读图页。')
-                    pages=[sheets._offline_sheet(path,data,doc,p.name.value) for p in doc.spaces]
-                    if not doc.report.complete:
-                        issues.append(dict(location,issue='incomplete_reader'))
             except design._ReceiptError as e:
                 return dict(e.result,**location)
             except (ValueError,OSError,reader.ExbError) as e:
@@ -102,6 +113,8 @@ def caxa_search_projects(folders:list[str],query:str,recursive:bool=False,
                         return
                     if offset<=count<offset+limit:
                         hits.append(dict(here,section=section,field=key,value=text,**extra))
+                        if source=='auto' and section=='offline_notes':
+                            hits[-1]['source']='offline'
                     count+=1
                 for section in ('title','frame'):
                     for block in page[section]:
@@ -134,6 +147,7 @@ def caxa_search_projects(folders:list[str],query:str,recursive:bool=False,
     if revision and stamp!=revision:
         raise ValueError('工程或检索条件已变化。')
     return dict(state='search_partial' if issues else 'searched',revision=stamp,file_count=len(digests),
+                **({'file_sources': {p:mode for p,_,mode in digests}} if source=='auto' else {}),
                 count=count,items=hits,next_offset=offset+len(hits) if offset+len(hits)<count else None,
                 issues=sheets._page(issues,offset,limit))
 

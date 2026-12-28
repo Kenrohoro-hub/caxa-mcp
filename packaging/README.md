@@ -1,17 +1,17 @@
 # CAXA MCP 便携版（Windows x64）
 
-服务版本和工具数见 `BUILD-INFO.txt`。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.5。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
+服务版本和工具数见 `BUILD-INFO.txt`。这是给支持本地 MCP 的 Agent 使用的 CAXA 工具，不是独立绘图软件。包内包含 MCP、Python、DXF 与 EXB 读取依赖，以及预编译的 CRX 1.6。不需要另外安装 Python 或 Visual Studio。不包含 CAXA 电子图板、用户图纸或旧电脑的配置。
 
 ## 在另一台电脑上使用
 
 1. **完整解压** ZIP 到本机，例如 `D:\工具\CAXA-MCP-Portable`，保留 `runtime` 和 `crx` 目录。不要在 ZIP 内直接双击执行。
 2. **连接 Agent。** 双击 `run-app.cmd`，复制它按当前电脑路径生成的 `[mcp_servers.caxa]` 配置到 Codex 的 MCP 配置文件 `config.toml`。如果已有 `caxa` 条目，替换原条目，不要重复添加。保存后重新连接 Codex。该脚本只输出配置，不自动改设置、不启动图板。移动文件夹后重新生成配置。
-3. **按需要连接 CAXA。** 只做离线 DXF 出图、改孔或离线 EXB 查圆、读字段和统计明细时，可跳过这一步。要打开 EXB、读当前页、使用 `native_file` 或填写副本，启动 **CAXA 电子图板 2027 x64**，在「文件 → 模块管理器 → 指定文件」加载 `crx/CaxaNativeControl.crx`；已经加载旧模块时先卸载旧模块。只勾「加载」，不必设置永久自动加载。开启新的图板会话后如未加载，再加载一次。
-4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.5`。检查 `service.manifest_consistent=true`，确认服务版本、工具数量及磁盘上的插件摘要符合随包清单。若 `print_session.next_action` 为 `check_package`，不要加载该文件，先核对解压目录。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+3. **配置自动加载（可选）。** 中文 CAXA 电子图板 2027 x64 首次运行后正常退出，在本目录运行 `./manage-crx.cmd install`。日后需要原生读写时自动启动，使用官方 Pic8 样图的独立副本避开“新建”弹窗。单纯快速读取无需配置。纯便携模式可手动加载配套插件。见[维护说明](maintenance.md)。
+4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.6`。检查 `service.manifest_consistent=true`，确认服务版本、工具数量及磁盘上的插件摘要符合随包清单。若 `print_session.next_action` 为 `check_package`，不要加载该文件，先核对解压目录。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
 
 **整套图纸核对**：`caxa_check_drawing_set` 可传 `expected_title_fields`、`expected_frame_fields`，例如核对阶段标记和图框登记。按实际模板字段名和原文比较，空字符串要求该格存在且为空。将同样要求传给 `caxa_prepare_delivery` 后，差异或无法核实会阻止交付。离线只能核对显示缓存，不替代原生读取。
 
-**整图批量打印**：`caxa_batch_print_pdf` 需要中文版 CAXA 2027、CRX 1.5 和自带的 `EXB To PDF.drv`。便携包已内置 `pypdf`、`pypdfium2` 和 `Pillow`。先查 `caxa_status.plot_pdf` 的组件诊断和 `caxa_status.actions.batch_print_pdf` 的整体条件。便携版默认使用包内环境；显式配置 `CAXA_REPORT_PYTHON` 后只检查该路径。保持一张已保存的工作图处于活动状态，打印期间勿操作图板。默认按单页标准图幅和横竖方向选纸，极限图形、自动填满，输出到原图目录 `PDF/A3`、`PDF/A4` 等。`output_folder` 可另选绝对路径，`group_by_paper=false` 平放，`paper_sizes=["A3","A4"]` 筛选图幅，`book_by_paper=true` 按图幅分册，`book_name` 可同时另存总册。先预览，核对清单后原参数附 `preview_id` 执行，不覆盖。旧版轮廓 PDF 与整图打印是两个入口。
+**整图批量打印**：`caxa_batch_print_pdf` 需要中文版 CAXA 2027、CRX 1.6 和自带的 `EXB To PDF.drv`。便携包已内置 `pypdf`、`pypdfium2` 和 `Pillow`。先查 `caxa_status.plot_pdf` 的组件诊断和 `caxa_status.actions.batch_print_pdf` 的整体条件。便携版默认使用包内环境；显式配置 `CAXA_REPORT_PYTHON` 后只检查该路径。保持一张已保存的工作图处于活动状态，打印期间勿操作图板。默认按单页标准图幅和横竖方向选纸，极限图形、自动填满，输出到原图目录 `PDF/A3`、`PDF/A4` 等。`output_folder` 可另选绝对路径，`group_by_paper=false` 平放，`paper_sizes=["A3","A4"]` 筛选图幅，`book_by_paper=true` 按图幅分册，`book_name` 可同时另存总册。先预览，核对清单后原参数附 `preview_id` 执行，不覆盖。旧版轮廓 PDF 与整图打印是两个入口。
 
 原生新建 EXB 需要 `draw_copy`。CRX 1.1 另支持对齐和直径尺寸、中心线和矩形剖面细线。简单轮廓可用 `caxa_inspect_native_profile` 重读；定位图可选 `source="native_file"`，不显示标注与文字。用 `caxa_create_native_exb` 先预览线、圆、弧或文字，核对后带 `preview_id` 另存，不能覆盖已有文件。
 
@@ -86,7 +86,7 @@ run-app.cmd --check
 
 ## 第一次试用
 
-让 Agent 先“检查连接并列出当前工具，再用一张样图副本读取标题栏、明细和独立圆，不保存”。如果工具数与 `BUILD-INFO.txt` 不同或连接的是旧模块，请核对客户端启动路径与加载的 CRX 是否来自同一解压目录，重新连接。不要同时运行两个目标图板实例。
+让 Agent 先“检查连接并列出当前工具，再用一张样图副本读取标题栏、明细和独立圆，不保存”。如果工具数与 `BUILD-INFO.txt` 不同或连接的是旧模块，请核对客户端启动路径与随包清单。自动加载使用本机固定版本目录，运行 `manage-crx.cmd verify` 核对实际加载路径、摘要与样图读回；纯便携模式则核对手动加载的文件是否为当前包内 CRX。不要同时运行两个目标图板实例。
 
 原生编辑以磁盘已保存版本为准。要求 Agent 先展示新旧值和输出路径，确认后使用原参数和 `preview_id`，仅另存新文件或新目录。结果为 `published=true` 后再验收，必要时用 `native_file` 重读；请求状态不明时凭 `request_id` 查询原回执，不要重复写入。`cleanup_pending` 表示临时目录可能仍被使用，请保留；迟到的原生回执不等于已经核验、发布成品。更改圆径后须复核尺寸标注、视图和技术要求。本工具不替代人工审图。
 

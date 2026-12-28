@@ -11,7 +11,8 @@ from typing import Any, Literal
 from pydantic import StrictBool
 from typing_extensions import NotRequired, TypedDict
 
-from . import drawing_set, exb_workflow as exb, native, sheets
+from . import batch_resume, drawing_set, exb_workflow as exb, native, sheets
+from .caxa_controller import _desktop_operation
 
 
 class BomPatch(TypedDict):
@@ -100,7 +101,8 @@ def _read_unchanged(path, revision):
     return data
 
 
-def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, attachments=None, finalize=None):
+def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, attachments=None, finalize=None,
+                 checkpoint=None):
     # Windows directory rename refuses even an empty destination created during verification.
     if os.name != 'nt':
         raise ValueError('Batch publication requires Windows non-replacing directory rename.')
@@ -137,18 +139,21 @@ def _publish_set(output, rows, jobs, unchanged, *, writer=None, report=None, att
 
     failure = {'state': 'batch_failed', 'published': False}
     try:
-        for row in rows:
+        for index, row in enumerate(rows):
             failure['file'] = row['file']
             path, before, payload = jobs[row['file']]
             if path is None and row['source_revision'] is None and before is None and writer and row['changes']:
                 data = b''  # A new drawing has no source file; the writer must reopen and verify it.
             else:
                 data = _read_unchanged(path, row['source_revision'])
-            if row['changes']:
+            if checkpoint is not None:
+                receipt, data = checkpoint.copy(index, row, data, before, payload)
+            elif row['changes']:
                 receipt, data = (writer or sheets._fill_verified)(data, before, row['changes'], payload)
-                if data is None:
-                    failure.update(receipt)
-                    return failure
+            if data is None:
+                failure.update(receipt)
+                return failure
+            if row['changes']:
                 row.update(reopened_by_crx=True, request_id=receipt.get('request_id'))
                 if receipt.get('links_verified'):
                     row['links_verified'] = True
@@ -332,7 +337,8 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
                                   clear_frame_fields: list[str] | None = None,
                                   stage_mark: str | None = None, role_fields: dict[str, str] | None = None,
                                   aliases: dict[str, list[str]] | None = None,
-                                  sync_bom_from_titles: list[Literal['name','material']] | None = None) -> dict[str, Any]:
+                                  sync_bom_from_titles: list[Literal['name','material']] | None = None,
+                                  resume: StrictBool = False) -> dict[str, Any]:
     """Preview a saved EXB set. Only repeat identical arguments with preview_id after reviewing every row.
 
     Use absolute paths and a NEW sibling or separate output folder. Default: all EXBs in one folder.
@@ -352,21 +358,25 @@ def caxa_batch_update_titleblocks(folder_path: str, output_folder: str,
     All title/frame/BOM edits go into the SAME verified output copy per file. No UI or Excel required.
     auto reads offline for naming only; any field request needs CAXA 2027 + CRX 0.7. No unsaved UI edits,
     sign-off, template replacement, overwrite or partial publication. Unchanged files keep their original bytes.
+    resume=true 在确认后保存 EXB 断点。中断后用原参数重新预览和确认，复用已核验副本。
+    结果不明时只核对原请求，确认未提交才允许续发。源图或参数改变时须重新预览并另选输出目录。
     """
     return _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source,
                       preview_id, clear_title=clear_title_fields, clear_frame=clear_frame_fields, stage_mark=stage_mark,
-                      role_fields=role_fields, aliases=aliases, sync_bom_from_titles=sync_bom_from_titles)
+                      role_fields=role_fields, aliases=aliases, sync_bom_from_titles=sync_bom_from_titles, resume=resume)
 
 
+@_desktop_operation()
 def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, naming, recursive, source, preview_id,
                *, workbook=None, clear_title=None, clear_frame=None, stage_mark=None, role_fields=None, aliases=None,
-               sync_bom_from_titles=None):
+               sync_bom_from_titles=None, resume=False):
     from . import templates
     if stage_mark is not None and not re.fullmatch('[A-Z0-9]{1,3}',stage_mark):
         raise ValueError('stage_mark 仅支持 1–3 个大写英文字母或数字。')
     if naming not in ('number_name', 'number', 'original') or source not in ('auto', 'offline', 'native_file'):
         raise ValueError('Unsupported naming or source mode.')
     root, output = _folders(folder_path, output_folder)
+    checkpoint = batch_resume.Checkpoint(output)
     selected = _selection(root, recursive, files)
     role_names = set(role_fields or {})
     for _, patch in selected.values():
@@ -486,16 +496,30 @@ def _run_batch(folder_path, output_folder, title_fields, frame_fields, files, na
     if role_names or sync:
         requested.extend([role_fields, aliases])
     key = exb._revision(json.dumps(requested, sort_keys=True).encode())
-    if preview_id is None:
-        unchanged()
-        return {**plan, 'state': 'preview', 'preview_id': key}
-    if preview_id != key:
+    if preview_id is not None and preview_id != key:
         raise ValueError('Drawing set, output or requested fields changed. Preview again. No output published.')
-    failure = _publish_set(output, rows, jobs, unchanged, writer=sheets._write_verified, finalize=finalize)
+    checkpoint.check(key)
+    unchanged()
+    if preview_id is None:
+        return {**plan, **checkpoint.summary(), 'state': 'preview', 'preview_id': key}
+    checkpoint = checkpoint if checkpoint.state is not None or resume and any(r['changes'] for r in rows) else None
+    if checkpoint:
+        checkpoint.begin(key)
+    failure = _publish_set(output, rows, jobs, unchanged, writer=sheets._write_verified, finalize=finalize,
+                           checkpoint=checkpoint)
     if failure:
-        return {**failure, 'phase': 'publish', 'published': False}
+        return {**failure, **(checkpoint.summary() if checkpoint else {}), 'phase': 'publish', 'published': False}
     if sync:
         plan['bom_sync']['references_verified'] = True
-    return {**plan, 'state': 'batch_verified', 'published': True,
+    return {**plan, **_finish_checkpoint(checkpoint), 'state': 'batch_verified', 'published': True,
             'filled_count': sum(bool(row['changes']) for row in rows),
             'verification_scope': 'unchanged_bytes_or_reopened_sheet_fields_scale_bom_and_callouts_not_geometry_or_rendering'}
+
+
+def _finish_checkpoint(checkpoint):
+    if checkpoint:
+        try:
+            checkpoint.finish()
+        except (OSError, ValueError):
+            return {'cleanup_pending': str(checkpoint.path)}
+    return {}

@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-from typing import Literal
 
 from . import exb_workflow as exb, sheets
 
@@ -134,7 +133,7 @@ def _bom_report(table, stats):
 
 
 def caxa_export_bom_excel(file_path: str, output_path: str, space_name: str | None = None,
-                          source: Literal['offline', 'native_file'] = 'offline', table_index: int = 0,
+                          source: sheets.SavedSource = 'offline', table_index: int = 0,
                           revision: str | None = None) -> dict:
     """Export a whole saved EXB BOM to a new .xlsx, with material and sourcing groups by unit.
 
@@ -142,17 +141,18 @@ def caxa_export_bom_excel(file_path: str, output_path: str, space_name: str | No
     must match caxa_read_bom for the same source. No active document edits, overwrites or purchases.
     Missing or ambiguous quantities stay unresolved. A group is not an approved procurement list.
     """
-    if source not in ('offline', 'native_file'):
-        raise ValueError('Choose offline or native_file for a saved EXB.')
+    if source not in sheets.SAVED_SOURCES:
+        raise ValueError('Choose auto, offline or native_file for a saved EXB.')
     output = _output(output_path)
     path = exb._exb_path(file_path).resolve(strict=True)
     if path.suffix.lower() != '.exb' or ':' in path.name:
         raise ValueError('Use a regular EXB file.')
-    sheet = sheets._snapshot(str(path), space_name, source)
+    sheet = sheets._snapshot(str(path), space_name, source, require_bom=True)
     if sheet['state'] != 'sheet_read':
         return {**sheet, 'published': False}
     sheets._guard_revision(sheet, revision, 0)
-    result = {'published': False, 'source': source, 'document_path': str(path), 'revision': sheet['revision'],
+    source = sheet.get('source', source)
+    result = {'published': False, 'source': source, **sheets._read_info(sheet), 'document_path': str(path), 'revision': sheet['revision'],
               'space_name': sheet['space_name'], 'table_index': table_index, 'scope': sheet['scope'],
               'reader_complete': sheet.get('reader_complete'), 'diagnostics': sheet.get('diagnostics', {})}
     if not sheet['tables']:

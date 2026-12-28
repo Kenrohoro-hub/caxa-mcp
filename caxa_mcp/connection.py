@@ -1,4 +1,4 @@
-"""Read-only Windows evidence for the CRX handshake. Never load a module here."""
+"""Read-only handshake evidence plus explicit startup for managed installations."""
 import hashlib
 from pathlib import Path
 import re
@@ -11,7 +11,9 @@ import win32file
 import win32gui
 import win32process
 
-from .caxa_controller import CAXAController
+from .caxa_controller import CAXAController, _desktop_operation
+
+EXPECTED_CRX = '1.6'
 
 _TRANSPORT = frozenset('ready host_not_running installation_not_found host_version_unverified '
                        'unsupported_host_version host_not_unique_or_unverified plugin_not_connected '
@@ -64,7 +66,7 @@ def _observe(pid, executable):
         handle.Close()
 
 
-def diagnose(crx, expected='1.5', digest=None):
+def diagnose(crx, expected=EXPECTED_CRX, digest=None):
     """Keep raw protocol errors separate from inferred startup and module states."""
     state = crx['state']
     evidence = {}
@@ -116,6 +118,16 @@ def diagnose(crx, expected='1.5', digest=None):
             return result('plugin_version_mismatch', 'check_version', '已连接，插件版本与当前程序不一致。')
         if evidence.get('disk_matches_package') is False:
             return result('module_differs', 'check_modules', '已连接，但加载路径上的文件与配套模块摘要不同。')
+        if crx.get('executable') and crx.get('pid'):
+            if (len(regular)!=1 or not isinstance(crx.get('module_path'),str)
+                    or Path(crx['module_path']) != Path(regular[0]['path']) or not regular[0]['disk_sha256']
+                    or not re.fullmatch('[0-9a-f]{32}', str(crx.get('session_id','')))
+                    or 'session_guard' not in crx.get('capabilities',[])):
+                return result('module_unverified','check_modules','不能核实当前插件的加载路径或会话。')
+            if not evidence.get('main_window'):
+                return result('window_missing','wait_and_recheck','等待图板主窗口就绪。')
+        if crx.get('operation_busy'):
+            return result('operation_busy','wait_and_recheck','图板正在执行另一项操作，等待完成。')
         return result('ready', 'ready', '插件通信正常。')
     if state == 'receipt_timeout':
         return result('plugin_unresponsive', 'check_receipt', '通信已建立但状态响应超时，请勿重复提交。')
@@ -132,13 +144,13 @@ def diagnose(crx, expected='1.5', digest=None):
     return result('unknown', 'check_connection', '未能确认连接状态，请核对原始错误，不要盲目重载。')
 
 
-def after_launch(host, probe, timeout=15):
+def after_launch(host, probe, timeout=15, *, first=None):
     """Bound retry starts; a final in-flight status probe has its own timeout."""
     deadline = time.monotonic() + timeout
     digest = local_digest()
     attempts = 0
     while True:
-        crx = probe()
+        crx = first if attempts == 0 and first is not None else probe()
         attempts += 1
         pid = crx.get('pid')
         if pid and host.get('pids') != [pid]:
@@ -147,7 +159,9 @@ def after_launch(host, probe, timeout=15):
             break
         info = diagnose(crx, digest=digest)
         startup_dialog = info['state']=='host_blocked' and 0 <= info['host_age_seconds'] < 15
-        if not pid or not (startup_dialog or info['next_action'] == 'wait_and_recheck'):
+        recovering = attempts < 4 and crx['state'] in ('receipt_timeout','receipt_unavailable','plugin_not_connected') \
+            and info['state'] in ('loaded_without_pipe','plugin_unresponsive','unknown')
+        if not pid or not (recovering or startup_dialog or info['next_action'] == 'wait_and_recheck'):
             break
         left = deadline - time.monotonic()
         if left <= 0:
@@ -159,6 +173,49 @@ def after_launch(host, probe, timeout=15):
             break
     return dict(host, connection=dict(info, attempts=attempts),
                 native_ready=info['state']=='ready', crx=crx)
+
+
+def _startup_copy(executable):
+    """Open a dedicated copy, never the user's project or an edited previous copy."""
+    sample = Path(executable).parents[1]/'Samples/Mng/Pic8.exb'
+    digest = _digest(sample)
+    if not digest:
+        raise ValueError('缺少图板自带的 Pic8.exb 启动样图，请检查 CAXA 安装。')
+    folder = Path.home()/'.caxa-mcp'/'work'
+    for item in (folder.parent, folder):
+        if not item.is_absolute() or item.resolve() != item:
+            raise ValueError('启动工作目录被重定向。')
+        item.mkdir(exist_ok=True)
+    target = folder/f'工作图-{digest[:16]}.exb'
+    if not target.exists():
+        with target.open('xb') as stream:
+            stream.write(sample.read_bytes())
+    if _digest(target)!=digest or target.stat().st_nlink!=1:
+        raise ValueError('工作图副本已变化，保留现有文件并停止自动启动。')
+    return str(target)
+
+
+def launch(controller, probe, *, explicit=True):
+    """Only a verified, user-installed profile opts into automatic cold start."""
+    from .plugin_manager import startup_lock
+    with _desktop_operation():
+        initial = probe()
+        if initial['state']=='host_not_running':
+            with startup_lock() as module:
+                if module is not None:
+                    digest = local_digest()
+                    if not digest or _digest(module)!=digest:
+                        raise ValueError('已安装插件与当前程序不一致，请核对版本并修复。')
+                    host = controller.launch(startup_copy=_startup_copy(initial['executable']))
+                elif explicit:
+                    host = controller.launch()
+                else:
+                    return dict(crx=initial, native_ready=False, connection=dict(state='setup_required',
+                                message='请先配置 CRX 自动加载，或在图板中手动加载配套插件。',next_action='configure_crx'))
+            return after_launch(host, probe)
+        if initial.get('pid'):
+            return after_launch(controller.get_status(), probe, first=initial)
+        return dict(controller.get_status(), crx=initial, native_ready=False, connection=diagnose(initial))
 
 
 def redacted(status):

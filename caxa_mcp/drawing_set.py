@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import stat
-from typing import Literal
 
 from . import exb_workflow as exb, reports, sheets
 
@@ -215,14 +214,13 @@ def _workbook(drawings, parts, issues, source):
     def labels(flags):
         return '；'.join(_LABELS[k] for k in flags)
 
-    scope = '离线显示缓存' if source == 'offline' else '原生已保存图页'
     tabs = [{'name': '待核对', 'headers': ['源文件', '检查结果', '表序号', '原行', '图号或代号', '关联文件', '说明'],
              'rows': [[i['file'], _LABELS[i['issue']], i['table_index']+1 if 'table_index' in i else None,
                        i.get('row'), i.get('code', i.get('number')), '；'.join(i.get('candidates', [])), i['detail']]
                       for i in issues]},
             {'name': '图纸目录', 'headers': ['源文件', '标题栏图号', '图纸名称', '材料', '图页', '明细表数', '文件提示', '读取范围', '读取说明'],
              'rows': [[d['file'], d.get('number'), d.get('name'), d.get('material'), d.get('space_name'),
-                       d.get('table_count'), labels(d['flags']), scope, d.get('error') or d.get('note')]
+                       d.get('table_count'), labels(d['flags']), sheets._source_label(d.get('source', source)), d.get('error') or d.get('note')]
                       for d in drawings]},
             {'name': '明细关联', 'headers': ['源文件', '表序号', '原行', '序号', '零件代号', '名称', '材料', '采购判定', '图号核对', '关联文件', '核对提示'],
              'rows': [[p['file'], p['table_index']+1, p['row'], p.get('serial'), p.get('code'), p.get('name'),
@@ -282,11 +280,20 @@ def _field_issues(sheet, drawing, rules):
                        detail=f'{label}：{name}，期望「{expected}」，实际{found}')
 
 
+def _file_sources(source, *scans):
+    if source != 'auto':
+        return {}
+    maps = [{d['file']: d['source'] for d in scan['drawings']} for scan in scans]
+    return {'file_sources': maps[0] if len(maps) == 1 else maps}
+
+
 def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None, title_aliases=TITLE_ALIASES):
+    if source not in sheets.SAVED_SOURCES:
+        raise ValueError('Use a saved EXB source.')
     inventory = _inventory(root, recursive)
     drawings, parts, snapshots = [], [], {}
     field_issues = []
-    stats = dict(parsed=0, reused=0) if source == 'offline' else None
+    stats = dict(parsed=0, reused=0) if source in ('offline', 'auto') else None
     for path in inventory:
         d = {'file': str(path.relative_to(root)), 'flags': []}
         if field_rules:
@@ -301,7 +308,8 @@ def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None, title
             continue
         if sheet['state'] != 'sheet_read':
             return {**sheet, 'file': d['file'], 'published': False, 'scan_complete': False}
-        if source == 'native_file' and sheet.get('paper_count') != 1:
+        d.update(sheets._read_info(sheet))
+        if sheet.get('source', source) == 'native_file' and sheet.get('paper_count') != 1:
             d.update(flags=['unreadable'], error='多页文件须单独核对')
             continue
         if keep_sheets:
@@ -344,7 +352,7 @@ def _unchanged(root, recursive, scan, *, verify_content=False):
 
 
 def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_path: str | None = None,
-                           source: Literal['offline', 'native_file'] = 'offline', offset: int = 0,
+                           source: sheets.SavedSource = 'offline', offset: int = 0,
                            limit: int = 50, revision: str | None = None,
                            expected_title_fields: dict[str, str] | None = None,
                            expected_frame_fields: dict[str, str] | None = None) -> dict:
@@ -358,7 +366,7 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
     256 MiB and 4096 BOM rows. Optional new .xlsx for all results on the first page only. Continue issues
     with the same revision, no output_path. Unmatched codes are review candidates, not proof of missing parts.
     """
-    if source not in ('offline', 'native_file') or (output_path is not None and offset):
+    if source not in sheets.SAVED_SOURCES or (output_path is not None and offset):
         raise ValueError('Use saved files and specify output_path only on the first page.')
     if offset < 0 or not 1 <= limit <= 200 or (offset and not revision):
         raise ValueError('Use offset >= 0, limit 1–200 and the initial revision for subsequent pages.')
@@ -397,4 +405,4 @@ def caxa_check_drawing_set(folder_path: str, recursive: bool = False, output_pat
             'project_index': index, 'direct_links': sheets._page(parts, offset, limit),
             'bom_row_count': len(parts), 'match_counts': dict(Counter(p['match'] for p in parts)),
             'issue_counts': dict(flags), 'issues': sheets._page(issues, offset, limit), 'drawings': drawings,
-            'scan_complete': True, 'offline_cache': scan['offline_cache'], 'review_required': bool(issues), **receipt}
+            'scan_complete': True, **_file_sources(source, scan), 'offline_cache': scan['offline_cache'], 'review_required': bool(issues), **receipt}

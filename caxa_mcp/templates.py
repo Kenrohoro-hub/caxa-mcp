@@ -2,7 +2,7 @@
 from collections import defaultdict
 import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from . import batch, drawing_set, exb_workflow as exb, reports, sheets
 
@@ -32,7 +32,7 @@ def folder(folder_path):
 
 
 def scope(files, source):
-    if source not in ('offline', 'native_file'):
+    if source not in sheets.SAVED_SOURCES:
         raise ValueError('Use only saved EXBs.')
     if files is not None and len(set(files)) != len(files):
         raise ValueError('Select each file only once.')
@@ -185,14 +185,14 @@ def _workbook(groups, files, source, reference_file):
                                     '示例图纸', '参照图纸', '标题栏 可见/隐藏', '图框 可见/隐藏'], rows=summary),
         dict(name='字段对比', headers=['组别', '区域', '字段原名', '出现次数', '填写条件', '与参照对比'], rows=detail),
         dict(name='图纸索引', headers=['组别', '图纸文件', '图页', '读取方式', '读取说明'], rows=[
-            [f.get('group', '未分组'), f['file'], f.get('space_name', ''), '离线缓存' if source == 'offline' else '原生数据库',
+            [f.get('group', '未分组'), f['file'], f.get('space_name', ''), '离线缓存' if f.get('source', source) == 'offline' else '原生数据库',
              f.get('error') or ('仅按可读字段分组，离线解析不完整' if f.get('partial') else '已读取字段')]
             for f in files])]}
 
 
 def caxa_scan_titleblock_templates(folder_path: str, reference_file: str | None = None,
                                     aliases: dict[str, list[str]] | None = None, files: list[str] | None = None,
-                                    recursive: bool = False, source: Literal['offline', 'native_file'] = 'offline',
+                                    recursive: bool = False, source: sheets.SavedSource = 'offline',
                                     output_path: str | None = None, offset: int = 0, limit: int = 5,
                                     revision: str | None = None, template_folder: str | None = None) -> dict[str, Any]:
     """Group saved EXBs by readable title/frame field structure, NOT visual layout. Never edits drawings.
@@ -229,7 +229,8 @@ def caxa_scan_titleblock_templates(folder_path: str, reference_file: str | None 
         if sheet['state'] != 'sheet_read':
             return {**sheet, 'file': name, 'scan_complete': False, 'published': False}
         versions[name] = sheet.get('file_revision', sheet['revision'])
-        if source == 'native_file' and sheet.get('paper_count') != 1:
+        row.update(sheets._read_info(sheet))
+        if sheet.get('source', source) == 'native_file' and sheet.get('paper_count') != 1:
             if name == reference_file:
                 raise ValueError('Reference must be a single-page EXB.')
             row['error'] = '多页图纸未分组'
@@ -275,6 +276,7 @@ def caxa_scan_titleblock_templates(folder_path: str, reference_file: str | None 
         receipt = {'published': False}
     errors = [r for r in drawings if 'error' in r]
     return dict(state='templates_partial' if errors else 'templates_scanned', scan_complete=True,
+                **drawing_set._file_sources(source, {'drawings': drawings}),
                 source=source, reference_file=reference_file, scope='readable_field_schema_not_visual_layout',
                 revision=stamp, file_count=len(selected), grouped_count=len(selected)-len(errors), errors=errors,
                 partial_offline_reads=[r['file'] for r in drawings if r.get('partial')],

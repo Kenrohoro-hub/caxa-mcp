@@ -37,6 +37,13 @@ def check():
         assert not failures, failures
 
     drain()
+    window.maintain('check','检查配置');drain()
+    assert '随包 CRX 1.6 已通过摘要校验' in window.maintenance_log.toPlainText()
+    if sys.argv[2:]==['--live']:
+        window.maintain('verify','启动并验证样图');drain()
+        result=window.maintenance_log.toPlainText()
+        assert '样图验证通过' in result and 'Pic8.exb' in result and '原图未改变' in result
+        print(result)
     with TemporaryDirectory(prefix='图纸助手 离线 ') as tmp:
         parent=Path(tmp).resolve()
         src=parent/'样图'
@@ -46,6 +53,8 @@ def check():
             shutil.copyfile(f,src/f.name)
             originals[f.name]=hashlib.sha256(f.read_bytes()).hexdigest()
         assert len(originals)==18
+        assert window.mode.currentText()=='智能读取'
+        window.mode.setCurrentIndex(1)
         window.scan(src);drain()
         assert window.grid.rowCount()==18 and window.number.text()=='RS250'
         window.search.setText('RS250-10.exb');window.mark(True)

@@ -74,6 +74,8 @@ std::wstring query_space_name(CRxDbDatabase& database, const CRxDbBlockTableReco
 }
 }
 
+std::string module_path_json(const wchar_t* path) { return quote(path); }
+
 // Run synchronously on CAXA's main thread. CRX object opens are read-only;
 // the explicit document lock is not implemented by CAXA 2027.
 std::string query_current_circles() {

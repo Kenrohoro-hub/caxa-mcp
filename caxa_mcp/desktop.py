@@ -2,6 +2,7 @@
 from functools import partial
 from pathlib import Path
 import json
+import subprocess
 import sys
 from PySide6.QtCore import Qt, QThread, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QPixmap, QColor
@@ -106,8 +107,15 @@ class Task(QThread):
     def __init__(self,fn,parent):
         super().__init__(parent); self.fn=fn;self.error=None
     def run(self):
+        self.connection_info=None
         try: self.value=self.fn()
         except Exception as e: self.error=str(e) or type(e).__name__
+        if self.title not in ('检测图板','启动图板并等待连接'):
+            try:
+                s=native.caxa_native_status()
+                self.connection_info=(s,connection.diagnose(s,digest=connection.local_digest()))
+            except (OSError,RuntimeError,ValueError):
+                pass  # A status refresh must never replace a completed operation's receipt.
 
 
 class Window(QMainWindow):
@@ -119,7 +127,8 @@ class Window(QMainWindow):
         brand=label('工程图纸助手   /   CAXA','brand');self.status=label('本地模式','status')
         top=line(brand,self.status);top.setSpacing(0);top.setStretch(0,1);box.addLayout(top)
         self.path=QLineEdit();self.path.setReadOnly(True);self.path.setPlaceholderText('打开或拖入含有 EXB 图纸的文件夹')
-        self.sub=QCheckBox('含子目录');self.mode=combo(['离线读取','原生读取']);self.path.setMinimumWidth(250)
+        self.sub=QCheckBox('含子目录');self.mode=combo(['智能读取','快速读取（不启动图板）','原生读取']);self.path.setMinimumWidth(250)
+        self.mode.setToolTip('智能读取遇到不完整的图纸时会尝试启动已配置的图板。')
         tools=line(button('打开工程',self.choose,True),self.path,self.sub,self.mode,button('重新扫描',self.rescan),button('检测图板',self.detect))
         tools.setStretch(1,1);box.addLayout(tools)
         self.search=QLineEdit();self.search.setPlaceholderText('筛选文件名、图号、名称、材料或问题');self.search.textChanged.connect(self.filter)
@@ -131,7 +140,8 @@ class Window(QMainWindow):
         self.split=QSplitter(Qt.Vertical);self.split.addWidget(self.grid);self.tabs=QTabWidget();self.split.addWidget(self.tabs)
         self.split.setSizes([400,235]);box.addWidget(self.split,1)
         self.tab('图纸详情',self.details);self.tab('标题栏',self.titles);self.tab('打印 PDF',self.printing)
-        self.tab('版本转换与整理',self.convert);self.tab('统计与 Excel',self.export);self.tab('任务记录',self.history)
+        self.tab('版本转换与整理',self.convert);self.tab('统计与 Excel',self.export)
+        self.tab('插件维护',self.maintenance);self.tab('任务记录',self.history)
         self.bar=QProgressBar();self.bar.setTextVisible(False);self.bar.setFixedHeight(4);self.bar.setRange(0,1);box.addWidget(self.bar)
         self.note=label('本地处理   ·   不覆盖原图   ·   版本 '+__version__);box.addWidget(self.note)
         self.sub.toggled.connect(self.invalidate);self.mode.currentIndexChanged.connect(self.invalidate)
@@ -172,6 +182,61 @@ class Window(QMainWindow):
         b.addLayout(line(QLabel('勾选图纸'),button('导出标题填写表',lambda:self.xlsx('标题')),button('导出明细填写表',lambda:self.xlsx('明细')),button('导入标题表',lambda:self.import_book(False)),button('导入明细表',lambda:self.import_book(True)),None))
         b.addWidget(label('明细填写表和所有写回操作需要 CRX。导入标题表以表内文件为准，导入明细表须勾选与导出时相同的图纸。'));b.addStretch()
 
+    def maintenance(self,b):
+        self.maintenance_log=QPlainTextEdit()
+        self.maintenance_log.setReadOnly(True)
+        self.maintenance_log.setPlaceholderText('先检查本机登记和随包文件。安装、升级、修复、回滚或卸载前请保存图纸，正常退出图板。')
+        self.rollback_version=QLineEdit()
+        self.rollback_version.setPlaceholderText('保留版本号')
+        self.rollback_version.setMaximumWidth(116)
+        def action(text,command):
+            return button(text,partial(self.maintain,command,text),command=='check')
+        b.addLayout(line(action('检查配置','check'),action('安装并自动加载','install'),action('修复','repair'),
+                         action('升级','upgrade'),self.rollback_version,action('回滚','rollback'),
+                         action('撤销自动加载','uninstall'),None))
+        b.addWidget(self.maintenance_log)
+        b.addLayout(line(label('仅维护当前用户的登记，保留旧版文件。检查通过不代表图板已连接。'),
+                         None,action('启动并验证样图','verify'),button('复制脱敏诊断',self.copy_diagnosis)))
+
+    def maintain(self,command,text):
+        args=[command]
+        if command=='rollback':
+            version=self.rollback_version.text().strip()
+            if not version:return self.fail('请先检查配置，填写已保留的旧版本号。')
+            args.append(version)
+        if command not in ('check','verify'):
+            prompt=f'确认执行“{text}”？此操作会改变当前用户的插件配置。请先保存图纸并退出 CAXA。'
+            if QMessageBox.question(self,'插件维护',prompt,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                return
+        def execute():
+            entry=Path(__file__).with_name('plugin_manager.py')
+            python=Path(sys.executable).with_name('python.exe')
+            proc=subprocess.run([str(python),'-I','-B','-X','utf8',str(entry),*args],
+                capture_output=True,encoding='utf8',creationflags=subprocess.CREATE_NO_WINDOW)
+            if proc.returncode:raise ValueError(proc.stderr.strip() or '未完成维护，请重新检查配置。')
+            if command=='verify':
+                result=json.loads(proc.stdout)
+                if result.get('state')!='sample_verified' or result.get('source_unchanged') is not True:
+                    raise ValueError('未收到完整的样图验证结果。')
+                method='已启动图板' if result['cold_start'] else '已复用当前图板'
+                return (f"样图验证通过：{method}，CRX {result['crx']}，耗时 {result['elapsed_seconds']} 秒。\n"
+                        f"已读取 {result['sample']} 的 {result['entities']} 个实体，原图未改变。\n"
+                        f"模块 SHA256：{result['module_sha256']}")
+            return proc.stdout.strip()
+        self.maintenance_log.clear()
+        self.run(text,execute,self.maintenance_log.setPlainText)
+
+    def copy_diagnosis(self):
+        def check():
+            s=native.caxa_native_status()
+            report=connection.redacted(dict(service=dict(version=__version__,expected_crx=connection.EXPECTED_CRX,
+                manifest_consistent=None),crx=s,connection=connection.diagnose(s,digest=connection.local_digest())))
+            return json.dumps(report,ensure_ascii=False,indent=2)
+        def copied(text):
+            QApplication.clipboard().setText(text)
+            self.maintenance_log.setPlainText(text)
+        self.run('复制脱敏诊断',check,copied)
+
     def history(self,b):
         self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setMaximumBlockCount(4000);b.addWidget(self.log)
 
@@ -185,6 +250,8 @@ class Window(QMainWindow):
     def finished_task(self):
         job=self.job;self.job=None;job.deleteLater();self.centralWidget().setEnabled(True);self.bar.setRange(0,1)
         try:
+            if job.connection_info:
+                self.connection_result(job.connection_info)
             if job.error:raise ValueError(job.error)
             self.note.setText(job.title+'完成');job.callback(job.value)
         except Exception as e:self.fail(str(e))
@@ -213,14 +280,14 @@ class Window(QMainWindow):
     def launch(self):
         self.connected=False
         def start():
-            result=connection.after_launch(native.CAXAController().launch(),native.caxa_native_status)
+            result=connection.launch(native.CAXAController(),native.caxa_native_status)
             return result['crx'],result['connection']
         self.run('启动图板并等待连接',start,self.connection_result)
 
     def module(self):
         root=Path(__file__).resolve().parents[1]
         folder=root/'crx' if (root/'runtime').exists() else root/'build/native-2027-candidate'
-        if not (folder/'CaxaNativeControl.crx').is_file():return self.fail('未找到配套 CRX 1.5。')
+        if not (folder/'CaxaNativeControl.crx').is_file():return self.fail('未找到配套 CRX 1.6。')
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
         self.note.setText('已定位配套插件目录。请先检测图板；已加载时不要重复加载。')
 
@@ -245,11 +312,11 @@ class Window(QMainWindow):
 
     def scan(self,path):
         self.invalidate();self.path.setText(str(path));self.search.clear()
-        self.source=['offline','native_file'][self.mode.currentIndex()];self.recursive=self.sub.isChecked()
+        self.source=['auto','offline','native_file'][self.mode.currentIndex()];self.recursive=self.sub.isChecked()
         self.run('扫描图纸',partial(drawing_set.caxa_check_drawing_set,str(path),recursive=self.recursive,source=self.source,limit=200),self.loaded)
 
     def loaded(self,result):
-        if not result.get('scan_complete'):raise ValueError('扫描失败：'+str(result.get('state')))
+        if not result.get('scan_complete'):raise ValueError('扫描失败：'+str(result.get('message') or result.get('state')))
         self.root=Path(result['folder_path']);self.rows=result['drawings'];self.grid.blockSignals(True)
         kinds={'root_candidate':'总装候选','part':'零件','subassembly':'部装','unresolved':'待核对'}
         problems={}
@@ -257,7 +324,8 @@ class Window(QMainWindow):
         for i,r in enumerate(self.rows):
             flags=sorted(problems.get(r['file'],set())|{drawing_set._LABELS.get(f,f) for f in r['flags']})
             if r.get('note'):flags.append('部分解析')
-            addrow(self.grid,['',r['file'],r.get('number'),r.get('name'),r.get('material'),kinds[r['kind']],'；'.join(flags) or '已读取'])
+            method='原生' if r.get('source',self.source)=='native_file' else '快速'
+            addrow(self.grid,['',r['file'],r.get('number'),r.get('name'),r.get('material'),kinds[r['kind']],method+' · '+('；'.join(flags) or '已读取')])
             self.grid.item(i,0).setCheckState(Qt.Unchecked)
             if flags:self.grid.item(i,6).setForeground(QColor('#9c5317'))
         self.grid.blockSignals(False);self.grid.selectRow(0);self.focus_changed();self.count_rows()
@@ -370,7 +438,7 @@ class Window(QMainWindow):
 
     def ready(self,selected=True,crx=False):
         if not self.root or (selected and not self.checked()):self.fail('请先扫描工程并勾选要处理的图纸。');return False
-        if crx and not self.connected:self.fail(self.status.text()+'\n请点击“检测图板”重新核对连接。');return False
+        # The native operation checks the current session, not the stale startup indicator.
         return True
 
     def plan(self,title,fn,args):
@@ -392,7 +460,7 @@ class Window(QMainWindow):
             self.note.setText(f"已暂停，剩余 {r['remaining_prints']} 张。续跑时使用相同参数和输出目录。")
             return
         if not r.get('published'):
-            detail=r.get('reason') or r.get('failure') or r.get('receipt') or [(x.get('file'),x.get('issues') or x.get('blocked')) for x in r.get('drawings',[]) if x.get('issues') or x.get('blocked')][:3]
+            detail=r.get('message') or r.get('reason') or r.get('failure') or r.get('receipt') or [(x.get('file'),x.get('issues') or x.get('blocked')) for x in r.get('drawings',[]) if x.get('issues') or x.get('blocked')][:3]
             return self.fail(f"{r.get('state')}  {detail or ''}\n请查看任务记录。回执不明时请勿重复提交。")
         prefix='仅部分用量，请查看待核对页' if r.get('state')=='assembly_partial' else '已完成'
         warnings={'possible_clipping':'图形贴边，请核对是否裁切',
@@ -426,7 +494,7 @@ class Window(QMainWindow):
             files[p.relative_to(self.root).as_posix()]={'role_fields':roles}
             roles=None
         out=self.destination('填写')
-        if out:self.plan('填写标题栏',batch.caxa_batch_update_titleblocks,dict(folder_path=str(self.root),output_folder=out,
+        if out:self.plan('填写标题栏',batch.caxa_batch_update_titleblocks,dict(folder_path=str(self.root),output_folder=out,resume=True,
             recursive=self.recursive,files=files,naming='original',stage_mark=stage or None,
             role_fields=roles,sync_bom_from_titles=[key] if self.sync.isChecked() else None))
 

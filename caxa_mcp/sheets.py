@@ -7,14 +7,49 @@ import json
 import math
 import re
 from threading import Lock
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import StrictBool
 from typing_extensions import NotRequired, TypedDict
 
 from . import exb_workflow as exb, native
 
-Source = Literal['offline', 'native', 'native_file']
+SavedSource = Literal['offline', 'native_file', 'auto']
+SAVED_SOURCES = get_args(SavedSource)
+Source = Literal[SavedSource, 'native']
+
+
+class _SpaceSelectionError(ValueError):
+    pass
+
+
+def _fallback_reason(sheet, *, require_bom=False):
+    if not sheet.get('reader_complete'):
+        return 'incomplete_reader'
+    if not require_bom and not any(b.get('fields') and not b.get('hidden') for b in sheet['title']):
+        return 'missing_title'
+    if require_bom and not sheet['tables']:
+        return 'missing_bom'
+    for table in sheet['tables']:
+        if (table.get('error') or table.get('unresolved') or not table.get('headers')
+                or any(not row or len(row) != len(table['headers']) for row in table['rows'])):
+            return 'unresolved_bom'
+    return None
+
+
+def _auto_result(result, reason):
+    return dict(result, requested_source='auto', source='native_file' if reason else 'offline',
+                fallback_reason=reason)
+
+
+def _read_info(sheet):
+    if sheet.get('requested_source') != 'auto':
+        return {}
+    return {k: sheet[k] for k in ('requested_source', 'source', 'fallback_reason')}
+
+
+def _source_label(source):
+    return {'offline': '离线显示缓存', 'native_file': '原生已保存图页', 'auto': '智能读取（逐图选择）'}[source]
 
 
 def _primitives(item):
@@ -80,6 +115,10 @@ _cache_lock = Lock()
 def _offline(file_path, space_name, scan_stats=None):
     path = exb._exb_path(file_path)
     data = exb._read_bytes(path)
+    return _offline_data(path, data, space_name, scan_stats)
+
+
+def _offline_data(path, data, space_name, scan_stats):
     if scan_stats is None or space_name is not None:
         return _offline_sheet(path, data, exb._decode(data), space_name)
     digest = exb._revision(data)
@@ -107,7 +146,7 @@ def _offline_sheet(path, data, doc, space_name):
         raise ValueError('Offline reader cannot resolve EXB sheets. Use CRX with this drawing instead.')
     spaces = [s for s in doc.spaces if space_name is None or s.name.value == space_name]
     if len(spaces) != 1:
-        raise ValueError(f'Choose one exact EXB space_name: {[s.name.value for s in doc.spaces]}')
+        raise _SpaceSelectionError(f'Choose one exact EXB space_name: {[s.name.value for s in doc.spaces]}')
     space = spaces[0]
     blocks = {b.definition.id: b.definition.name.value for b in doc.blocks}
     fields = {'title': [], 'frame': []}
@@ -138,23 +177,43 @@ def _offline_sheet(path, data, doc, space_name):
             'tables': tables, **fields}
 
 
-def _snapshot(file_path, space_name, source, scan_stats=None):
+def _snapshot(file_path, space_name, source, scan_stats=None, *, require_bom=False):
     if source == 'offline':
         return _offline(file_path, space_name, scan_stats)
-    if source == 'native_file':
+    if source in ('native_file', 'auto'):
         path = exb._exb_path(file_path).resolve(strict=True)
         if path.suffix.lower() != '.exb' or ':' in path.name:
             raise ValueError('Use a regular EXB file.')
         data = exb._read_bytes(path)
-        sheet, _ = native.sheet_copy(data)
-        if sheet['state'] == 'sheet_read':
-            if space_name is not None and sheet['space_name'] != space_name:
-                return {'state': 'not_verified', 'reason': 'drawing_space_mismatch'}
-            sheet.update(document_path=str(path), file_revision=exb._revision(data))
-    elif source == 'native':
-        sheet = native.read_sheet(file_path, space_name)
-    else:
-        raise ValueError('source must be offline, native or native_file')
+        if source == 'auto':
+            # Both readers must see exactly the same saved bytes.
+            try:
+                cached = _offline_data(path, data, space_name, scan_stats)
+            except _SpaceSelectionError:
+                raise
+            except ValueError:
+                reason = 'unsupported_offline'
+            else:
+                reason = _fallback_reason(cached, require_bom=require_bom)
+                if not reason:
+                    return _auto_result(cached, None)
+            return _auto_result(_saved_sheet(path, data, space_name), reason)
+        return _saved_sheet(path, data, space_name)
+    if source == 'native':
+        return _normalize(native.read_sheet(file_path, space_name), source)
+    raise ValueError('source must be auto, offline, native or native_file')
+
+
+def _saved_sheet(path, data, space_name):
+    sheet, _ = native.sheet_copy(data)
+    if sheet['state'] == 'sheet_read':
+        if space_name is not None and sheet['space_name'] != space_name:
+            return {'state': 'not_verified', 'reason': 'drawing_space_mismatch'}
+        sheet.update(document_path=str(path), file_revision=exb._revision(data))
+    return _normalize(sheet, 'native_file')
+
+
+def _normalize(sheet, source):
     if sheet['state'] != 'sheet_read':
         return sheet
     sheet.pop('paper_size', None)  # 0.6 could return another drawing's size.
@@ -165,7 +224,7 @@ def _snapshot(file_path, space_name, source, scan_stats=None):
         sheet[key] = [] if sheet[key] is None else [{'fields': sheet[key]}]
     sheet.update(source=source, scope='active_paper_crx' if source == 'native' else 'saved_paper_crx')
     # Opening an unrelated document or polling another request does not change this sheet.
-    stable = {k: v for k, v in sheet.items() if k not in ('request_id', 'pid', 'open_document_count')}
+    stable = {k: v for k, v in sheet.items() if k not in ('request_id', 'pid', 'session_id', 'open_document_count')}
     sheet['revision'] = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
     return sheet
 
@@ -186,6 +245,7 @@ def caxa_inspect_drawing_info(file_path: str, space_name: str | None = None, sou
                               offset: int = 0, limit: int = 50, revision: str | None = None) -> dict:
     """Read EXB title and frame separately, sheet scale, BOM inventory and part callouts. Never edits.
 
+    Auto tries saved display data first, then native_file for incomplete or missing title data.
     Offline uses stored *TITLE/*FRAME inserts and display caches, not live links. Native requires
     CRX 0.6 and this exact active EXB (no automatic open/fallback). Supply space_name for a specific
     page. native_file uses CRX 0.7 on saved bytes without switching documents. Missing callout text
@@ -275,12 +335,13 @@ def caxa_read_bom(file_path: str, space_name: str | None = None, source: Source 
                   table_index: int = 0, offset: int = 0, limit: int = 50, revision: str | None = None) -> dict:
     """Read one EXB BOM, preserving blank cells. Statistics cover the whole selected table, not just this page.
 
+    Auto uses native_file for missing or unresolved cached tables and incomplete reads.
     Offline reconstructs cached grid text only; native reads the active paper via CRX 0.6;
     native_file reads saved bytes via CRX 0.7. Do not mix these sources. No hidden/merged part expansion
     or purchasing authority. statistics.column_roles gives the raw serial/code/name headers. With 序号,
     编号 is the drawing code. Follow next_offset with the same revision. Unresolved quantities stay null.
     """
-    sheet = _snapshot(file_path, space_name, source)
+    sheet = _snapshot(file_path, space_name, source, require_bom=True)
     if sheet['state'] != 'sheet_read':
         return sheet
     _guard_revision(sheet, revision, offset)

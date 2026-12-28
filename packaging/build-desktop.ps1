@@ -7,7 +7,7 @@ $archive=(Resolve-Path -LiteralPath $PythonArchive).Path
 if((Get-FileHash -LiteralPath $archive).Hash -ne '52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964'){throw 'Need python-3.14.11-embed-amd64.zip from python.org'}
 if(Test-Path -LiteralPath $out){throw 'Choose a new directory'}
 $crx=Join-Path $root 'build/native-2027-candidate/CaxaNativeControl.crx'
-if(!([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))).Contains('"plugin_version":"1.5"')){throw 'Wrong CRX'}
+if(!([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($crx))).Contains('"plugin_version":"1.6"')){throw 'Wrong CRX'}
 $null=New-Item -ItemType Directory -Path $out
 $runtime=Join-Path $out 'runtime'
 Expand-Archive -LiteralPath $archive -DestinationPath $runtime
@@ -16,6 +16,8 @@ Expand-Archive -LiteralPath $archive -DestinationPath $runtime
 if($LASTEXITCODE){throw 'Desktop requirements missing'}
 $null=New-Item -ItemType Directory -Path "$out/crx","$out/caxa_mcp"
 Copy-Item -LiteralPath $crx -Destination "$out/crx"
+(Get-FileHash -LiteralPath $crx).Hash | Set-Content -LiteralPath "$out/crx/CaxaNativeControl.crx.sha256" -Encoding ascii
+Copy-Item -LiteralPath "$PSScriptRoot/manage-crx.cmd","$PSScriptRoot/maintenance.md" -Destination $out
 Get-ChildItem -LiteralPath "$root/caxa_mcp" -Filter '*.py' | Where-Object Name -notin 'cli.py','locator.py','server.py' | Copy-Item -Destination "$out/caxa_mcp"
 foreach($f in 'desktop.py','run-desktop.cmd','LICENSE','requirements-desktop.txt'){Copy-Item -LiteralPath "$root/$f" -Destination $out}
 Copy-Item -LiteralPath "$PSScriptRoot/desktop.md" -Destination "$out/使用说明.md"

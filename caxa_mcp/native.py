@@ -11,9 +11,9 @@ import win32api
 import win32file
 import win32pipe
 
-from . import exb_workflow
+from . import connection, exb_workflow
 from .plot_picker import print_blocker
-from .caxa_controller import CAXAController
+from .caxa_controller import CAXAController, _desktop_operation
 
 _ZERO = "0" * 32
 
@@ -58,7 +58,7 @@ def _exchange(pid, op, key, timeout=1.0, *, path: Path | None = None, fields: st
         data += b'\n' + str(path).encode('utf-8')
     if fields is not None:
         data += b'\n' + fields.encode('utf-8')
-    if len(data) > 4096:
+    if len(data) > 4096 + (33 if '@' in op else 0):
         raise PipeFailure('field_payload_too_long' if fields is not None else 'exb_path_too_long')
     name = rf'\\.\pipe\caxa-mcp-crx-v2-{pid}'
     deadline = time.monotonic() + timeout
@@ -112,15 +112,37 @@ def caxa_native_status(request_id: str | None = None) -> dict:
     return {**host, **receipt, 'plugin_connected': True}
 
 
+def ensure_native_ready(*, expected_pid=None):
+    """Prepare a new native operation only. Never called by status or receipt recovery."""
+    status = caxa_native_status()
+    if expected_pid is not None and status.get('pid') != expected_pid:
+        return dict(state='host_changed', execution='not_started')
+    if not status.get('executable'):
+        return status
+    if status['state']=='host_not_running':
+        result = connection.launch(CAXAController(), caxa_native_status, explicit=False)
+    elif status.get('pid'):
+        result = connection.after_launch({'pids':[status['pid']]}, caxa_native_status, first=status)
+    else:
+        return status
+    if result['native_ready']:
+        return result['crx']
+    info = result['connection']
+    return dict(state=info['state'], reason=info['state'], message=info['message'],
+                next_action=info['next_action'], execution='not_started')
+
+
 def _submit(host: dict, key: str, op: str, path: Path | None = None, *, fields: str | None = None) -> dict:
     if host['state'] != 'host_found':
         return {**host, 'request_id': key, 'execution': 'not_started'}
     pid = host['pid']
+    suffix = '@' + host['session_id'] if host.get('session_id') else ''
+    command = op + suffix
     try:
         if fields is not None:
-            receipt = _exchange(pid, op, key, fields=fields)
+            receipt = _exchange(pid, command, key, fields=fields)
         else:
-            receipt = _exchange(pid, op, key, path=path) if path is not None else _exchange(pid, op, key)
+            receipt = _exchange(pid, command, key, path=path) if path is not None else _exchange(pid, command, key)
     except PipeFailure as e:
         return {'state': 'outcome_unknown' if e.attempted else 'not_started', 'reason': e.state, 'request_id': key, 'pid': pid}
     printing = op == 'plot_pdf_copy'
@@ -138,12 +160,16 @@ def _submit(host: dict, key: str, op: str, path: Path | None = None, *, fields: 
                         'request_id': key, 'pid': pid}
         time.sleep(.12)
         try:
-            receipt = _exchange(pid, 'status', key)
+            receipt = _exchange(pid, 'status'+suffix, key)
+            if receipt.get('reason') == 'session_changed':
+                return {**receipt, 'state':'outcome_unknown'}
         except PipeFailure:
             continue  # Poll the same request; never enqueue a duplicate.
     if receipt['state'] in ('queued', 'running'):
         try:
-            receipt = _exchange(pid, 'cancel_queued', key)
+            receipt = _exchange(pid, 'cancel_queued'+suffix, key)
+            if receipt.get('reason') == 'session_changed':
+                return {**receipt, 'state':'outcome_unknown'}
         except PipeFailure:
             return {'state':'outcome_unknown', 'request_id':key, 'pid':pid}
     if (receipt['state'] == 'unknown_request' or
@@ -184,12 +210,13 @@ def caxa_native_query(
     return receipt
 
 
+@_desktop_operation()
 def read_sheet(file_path: str, expected_space: str | None = None) -> dict:
     """Request a single in-memory sheet snapshot without activating or editing a document."""
     path = exb_workflow._exb_path(file_path).resolve(strict=True)
     if not path.is_file() or path.suffix.lower() != '.exb':
         raise ValueError(f'Not an existing EXB file: {path}')
-    status = caxa_native_status()
+    status = ensure_native_ready()
     if status['state'] != 'ready':
         return {**status, 'execution': 'not_started'}
     if 'read_sheet' not in status.get('capabilities', []):
@@ -337,13 +364,11 @@ def pending_print(data):
                 marker=str(marker), published=False, next_action='query_original_receipt_only')
 
 
+@_desktop_operation()
 def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, require_clear: bool = False,
                design: str | None = None, template: bytes | None = None,
-               before_plot=None, retain_plot=False) -> tuple[dict, bytes | None]:
+               before_plot=None, retain_plot=False, before_copy=None, commit_copy=None) -> tuple[dict, bytes | None]:
     """Stage only bytes. Plotting opens the temporary copy; other operations stay detached."""
-    status = caxa_native_status()
-    if status['state'] != 'ready':
-        return {**status, 'execution': 'not_started'}, None
     write_op = 'edit_bom_copy' if bom else 'fill_copy'
     op = 'inspect_copy' if fields is None else write_op
     if design is not None:
@@ -354,6 +379,9 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
         op = design
     if (template is not None) != (op in ('replace_frame_copy','replace_title_copy')):
         raise ValueError('Only title or frame replacement accepts a template.')
+    status = ensure_native_ready()
+    if status['state'] != 'ready':
+        return {**status, 'execution': 'not_started'}, None
     capabilities = status.get('capabilities', [])
     if op=='plot_pdf_copy' and 'plot_original_guard' not in capabilities:
         return {'state':'not_started','reason':'plugin_update_required','required':'plot_original_guard','minimum_crx':'1.4'}, None
@@ -403,18 +431,21 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
                 stream.write(_print_marker_payload(status['pid'], key, before_plot is not None))
             if before_plot is not None:
                 before_plot(key)
+        if before_copy is not None:
+            before_copy(key, status)
         in_flight = True
         reply = _submit({**status, 'state': 'host_found'}, key, op, fields=fields)
-        in_flight = reply['state'] not in ('sheet_read', 'failed', 'not_started', 'bad_request')
+        in_flight = reply['state'] not in ('failed', 'not_started', 'bad_request', 'sheet_read') or (
+            reply['state']=='sheet_read' and (printing or commit_copy is not None))
         if printing and reply['state'] == 'failed' and reply.get('submitted') is not False:
             in_flight = True
-        if in_flight:
+        if in_flight and reply['state'] != 'sheet_read':
             return {**reply, 'request_id': key, 'published': False, 'cleanup_pending': str(folder),
                     'operation': op, 'next_action': 'query_original_receipt_only'}, None
         if reply['state'] != 'sheet_read':
             return reply, None
         # A completed native receipt still needs validation. On failure retain its evidence.
-        in_flight = printing
+        in_flight = printing or commit_copy is not None
         expected = staged if fields is None else result
         if (not _same_path(reply.pop('document_path', None), expected) or expected.stat().st_nlink != 1
                 or staged.resolve(strict=True) != staged or staged.stat().st_nlink != 1
@@ -427,7 +458,11 @@ def sheet_copy(data: bytes, fields: str | None = None, *, bom: bool = False, req
             # Keep both the PDF and receipt until their enclosing publication is durable.
             in_flight = retain_plot or before_plot is not None
             return {**reply, 'retained_plot': in_flight}, pdf
-        return reply, exb_workflow._read_bytes(result) if fields is not None else None
+        saved = exb_workflow._read_bytes(result) if fields is not None else None
+        if commit_copy is not None:
+            commit_copy(reply, saved)
+            in_flight = False
+        return reply, saved
     finally:
         # A timeout or interrupted client does not stop the CAXA callback. Leave its files alone.
         if not in_flight:
@@ -459,12 +494,13 @@ def convert_exb_version(data: bytes, target_version: str) -> tuple[dict, bytes |
     return sheet_copy(data, f"VERSION\t{target}", design="convert_version_copy")
 
 
+@_desktop_operation()
 def open_exb(file_path: str, *, expected_pid: int | None = None) -> dict:
     """Ask the CRX document manager to open a known EXB path; never fall back to desktop input."""
     path = exb_workflow._exb_path(file_path).resolve(strict=True)
     if not path.is_file() or path.suffix.lower() != '.exb':
         raise ValueError(f'Not an existing EXB file: {path}')
-    status = caxa_native_status()
+    status = ensure_native_ready(expected_pid=expected_pid)
     if expected_pid is not None and status.get('pid') != expected_pid:
         receipt = {'state':'not_started','reason':'host_changed','request_id':None}
     elif status['state'] != 'ready':

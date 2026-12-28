@@ -29,7 +29,8 @@ def check_project_tools(tools):
         'caxa_launch': {'print_work_drawing'},
         'caxa_status': {'plot_output_folder'},
         'caxa_publish_plot_set': {'max_prints', 'pause_after_request_id'},
-        'caxa_batch_update_titleblocks': {'stage_mark', 'role_fields', 'aliases', 'sync_bom_from_titles'},
+        'caxa_batch_update_titleblocks': {'stage_mark', 'role_fields', 'aliases', 'sync_bom_from_titles','resume'},
+        'caxa_renumber_drawing_set': {'number_map','resume'},
         'caxa_scan_titleblock_templates': {'template_folder'},
         'caxa_replace_frame_template': {'templates_by_paper'},
         'caxa_edit_bom_rows': {'sort_by'},
@@ -104,6 +105,10 @@ async def verify(args, tmp):
           and Path(codex['args'][-1]) == root/'server.py', codex)
     host = json.loads(cli('--check'))
     check('installed' in host, host)
+    report = json.loads(cli('--diagnose'))
+    check('connection' in host and report['expected_crx']=='1.6' and 'modules' not in report, report)
+    check(all((root/name).is_file() for name in ('manage-crx.cmd','maintenance.md','caxa_mcp/plugin_manager.py')),
+          'Missing maintenance entry')
     print('Launcher OK:',cli('--version'), 'installed:', host['installed'], 'CRX:', crx, flush=True)
     endpoint = StdioServerParameters(command=codex['command'],args=codex['args'],env={**env,**codex.get('env',{})},cwd=str(working))
     with TemporaryFile(mode='w+',encoding='utf-8') as logs:
@@ -127,7 +132,7 @@ async def verify(args, tmp):
                 check(handshake.serverInfo.version == info['Service version'] == host['service']['version'],info)
                 check(host['service']['manifest_consistent'] and Path(host['service']['directory'])==root,host)
                 check(status['service']==host['service'] and status['service']['tool_count']==len(names),status)
-            check(status['service']['expected_crx']=='1.5' and status['plot_pdf']['available'], status['plot_pdf'])
+            check(status['service']['expected_crx']=='1.6' and status['plot_pdf']['available'], status['plot_pdf'])
             check(status['service']['crx_manifest_matches'] and status['service']['crx_sha256']==crx and
                   status['print_session']['bundled_crx']==str(root/'crx/CaxaNativeControl.crx'), 'Wrong CRX location or hash')
             check(Path(status['plot_pdf']['executable'])==root/'runtime/python.exe',status['plot_pdf'])

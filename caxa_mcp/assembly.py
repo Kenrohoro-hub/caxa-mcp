@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from decimal import Decimal, localcontext
 import json
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import StrictInt
 
@@ -151,7 +151,7 @@ def _workbook(file, machines, where_used, source, stamp, items, issues, refs, un
         return text
     tabs = [
         {'name': '统计范围', 'headers': ['根图', '整机台数', '读取方式', '反查代号', '未计入分支', '使用限制', '版本'],
-         'rows': [[file, machines, '离线显示缓存' if source == 'offline' else '原生已保存图页', where_used,
+         'rows': [[file, machines, sheets._source_label(source), where_used,
                    sum(i['excluded'] for i in issues), '仅已知末级小计，不换算单位，不可直接用于采购。', stamp]]},
         {'name': '已知末级用量', 'headers': ['代号', '名称', '材料', '来源类别', '单位', '已知数量', '配套图','规格与型号'],
          'rows': [[i['code'], i['name'], i['material'], i['category'], i['unit'], quantity(i['known_quantity']),
@@ -174,7 +174,7 @@ def _workbook(file, machines, where_used, source, stamp, items, issues, refs, un
 
 def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictInt = 1,
                           where_used: str | None = None, recursive: bool = False,
-                          source: Literal['offline','native_file'] = 'offline', offset: int = 0,
+                          source: sheets.SavedSource = 'offline', offset: int = 0,
                           limit: int = 50, revision: str | None = None,
                           output_path: str | None = None) -> dict[str, Any]:
     """Expand one saved EXB assembly by title number; report known leaf quantities, issues and reference paths.
@@ -188,7 +188,7 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
     with the same request, offset and revision. Optional new .xlsx on first page only, omit when paging.
     No drawing edits or window switching. Only export requires a spreadsheet runtime.
     """
-    if source not in ('offline','native_file') or not root_number.strip() or (where_used is not None and not where_used.strip()):
+    if source not in sheets.SAVED_SOURCES or not root_number.strip() or (where_used is not None and not where_used.strip()):
         raise ValueError('Choose a saved source and nonblank drawing codes.')
     if type(machines) is not int or not 1<=machines<=100000 or offset<0 or not 1<=limit<=200 or (offset and not revision):
         raise ValueError('Use machines 1–100000, offset >=0, limit 1–200 and revision when paging.')
@@ -237,7 +237,7 @@ def caxa_analyze_assembly(folder_path: str, root_number: str, machines: StrictIn
         drawing_set._unchanged(root, recursive, scan)
         receipt = {'published': False}
     return dict(state='assembly_partial' if issues or unreadable or incomplete else 'assembly_analyzed',
-                source=source,root_file=file,machines=machines,revision=stamp,offline_cache=scan['offline_cache'],file_count=len(scan['drawings']),
+                source=source,**drawing_set._file_sources(source, scan),root_file=file,machines=machines,revision=stamp,offline_cache=scan['offline_cache'],file_count=len(scan['drawings']),
                 row_occurrences=edges,issue_counts=dict(Counter(i['issue'] for i in issues)),
                 assembly_tree=sheets._page(tree,offset,limit),material_totals=sheets._page(groups,offset,limit),
                 standard_part_totals=sheets._page(standards,offset,limit),

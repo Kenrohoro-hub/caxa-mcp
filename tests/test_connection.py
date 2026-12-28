@@ -8,7 +8,7 @@ import pywintypes
 import win32api
 import win32process
 
-from caxa_mcp import connection, health
+from caxa_mcp import connection, health, native, plugin_manager
 
 
 class ConnectionTests(TestCase):
@@ -17,7 +17,8 @@ class ConnectionTests(TestCase):
         self.seen = dict(inspection='ok', host_age_seconds=40, main_window=True,
                          window_disabled=False, modules=[])
         self.module = dict(path='private/CaxaNativeControl.crx', disk_sha256='abcd')
-        self.ready = dict(self.raw, state='ready', plugin_version='1.5', plugin_connected=True)
+        self.ready = dict(self.raw, state='ready', plugin_version='1.6', plugin_connected=True,
+                          session_id='a'*32, module_path=self.module['path'], capabilities=['session_guard'])
 
     def test_observe_real_local_process_and_close_handle(self):
         pid = win32api.GetCurrentProcessId()
@@ -65,7 +66,7 @@ class ConnectionTests(TestCase):
         with patch.object(connection, '_observe', return_value=dict(self.seen, modules=[self.module])):
             self.assertEqual(connection.diagnose(self.ready, digest='abcd')['state'], 'ready')
             self.assertEqual(connection.diagnose(self.ready, digest='ef')['state'], 'module_differs')
-            self.assertEqual(connection.diagnose(self.ready, expected='1.6')['state'], 'plugin_version_mismatch')
+            self.assertEqual(connection.diagnose(dict(self.ready, plugin_version='1.5'))['state'], 'plugin_version_mismatch')
 
     def test_health_and_redaction(self):
         with patch.object(connection, '_observe', return_value=dict(self.seen, modules=[self.module])), \
@@ -80,7 +81,8 @@ class ConnectionTests(TestCase):
 
     def test_poll_only_status_until_ready(self):
         probe = Mock(side_effect=[self.raw, self.ready])
-        with patch.object(connection, '_observe', return_value=dict(self.seen,host_age_seconds=2)), \
+        with patch.object(connection, '_observe', return_value=dict(self.seen,host_age_seconds=2,modules=[self.module])), \
+             patch.object(connection, 'local_digest', return_value='abcd'), \
              patch.object(connection.time, 'sleep'):
             result = connection.after_launch({'pids':[31]}, probe)
         self.assertTrue(result['native_ready'])
@@ -92,7 +94,7 @@ class ConnectionTests(TestCase):
                                  ({'modules':[self.module]},'check_modules')]:
             with patch.object(connection, '_observe', return_value={**self.seen, **evidence}), \
                  patch.object(health, '_installation', return_value=(
-                     dict(expected_crx='1.5',crx_sha256='other',manifest_consistent=True),{})), \
+                     dict(expected_crx='1.6',crx_sha256='other',manifest_consistent=True),{})), \
                  patch.object(health, '_packages', return_value={'ezexb':'present'}):
                 status = health.status({},dict(self.ready,capabilities=['inspect_copy']),[])
             self.assertFalse(status['actions']['read_saved_sheet']['available'])
@@ -126,3 +128,30 @@ class ConnectionTests(TestCase):
             self.assertFalse(result['native_ready'])
             self.assertEqual(result['connection']['state'],expected)
             probe.assert_called_once_with()
+
+    def test_interrupted_status_never_becomes_a_second_write(self):
+        host = dict(self.ready,state='host_found')
+        with patch.object(native,'_exchange',side_effect=[
+                {'state':'queued'}, {'state':'not_started','reason':'session_changed'}]) as send, \
+                patch.object(native.time,'sleep'):
+            receipt = native._submit(host,'key','fill_copy',fields='payload')
+        self.assertEqual(receipt['state'],'outcome_unknown')
+        self.assertEqual([x.args[1] for x in send.call_args_list],
+                         [op+'@'+host['session_id'] for op in ('fill_copy','status')])
+
+    def test_unconfigured_or_damaged_profile_does_not_start_implicitly(self):
+        control = Mock()
+        probe = Mock(return_value=dict(state='host_not_running',executable='CDRAFT_M.exe'))
+        with patch.object(plugin_manager,'managed_module',return_value=None) as managed:
+            result=connection.launch(control,probe,explicit=False)
+            self.assertEqual(result['connection']['state'],'setup_required')
+            managed.assert_called_once_with(strict=True)
+        with patch.object(plugin_manager,'managed_module',side_effect=ValueError('bad manifest')):
+            with self.assertRaisesRegex(ValueError,'bad manifest'):
+                connection.launch(control,probe)
+        control.launch.assert_not_called()
+
+    def test_no_ready_on_foreign_or_missing_session(self):
+        with patch.object(connection,'_observe',return_value=dict(self.seen,modules=[self.module])):
+            for change in ({'module_path':'elsewhere.crx'},{'session_id':''},{'capabilities':[]}):
+                self.assertEqual(connection.diagnose({**self.ready,**change})['state'],'module_unverified')

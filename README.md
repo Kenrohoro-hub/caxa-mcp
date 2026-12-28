@@ -42,14 +42,21 @@
 
 > 原生 EXB 写入不是直接修改二进制文件，而是由 CAXA 官方 CRX 在独立数据库/工作副本中执行并通过 MCP 读回核验。第一次接入时请先调用 `caxa_status`，确认 `plugin_connected=true`、`state=ready`。
 
-> **当前开发源码**：MCP `2.0.0.dev0` / CRX `1.5`，仍为 `64` 个工具。项目目录、装配树、材料与重量汇总、分类交付等新功能尚未打包。下文 Windows 候选包仍是 `1.7.0.dev0`，其打印实测不能替代新版验收。详见[验收记录](native/README.md#当前进度与验收)。
+> **当前开发源码**：MCP `2.0.0.dev0` / CRX `1.6`，仍为 `64` 个工具。项目目录、装配树、材料与重量汇总、分类交付等新功能尚未打包。下文 Windows 候选包仍是 `1.7.0.dev0`，其打印实测不能替代新版验收。详见[验收记录](native/README.md#当前进度与验收)。
 
 ## Windows 单机版：CAXA 工程图纸助手
 
 直接双击完整运行目录中的 `CAXA工程图纸助手.exe`，打开或拖入 EXB 工程目录。无需 Agent、Codex、MCP 服务、Node 或 Office。单机版使用本地函数处理，不开放网络服务。旧版 MCP 压缩包不含这个程序。
 
 - **不启动图板**：查看已保存的单页图纸、几何定位、检查图号与装配引用、统计用量、导出 Excel、分类复制交付。
-- **连接 CAXA 2027 和 CRX 1.5**：编辑标题栏、图框与明细副本，批填阶段标记、Excel 回写、转版、按图幅打印与合订。详见[使用说明](packaging/desktop.md)。
+- **连接 CAXA 2027 和 CRX 1.6**：编辑标题栏、图框与明细副本，批填阶段标记、Excel 回写、转版、按图幅打印与合订。详见[使用说明](packaging/desktop.md)。
+
+## 自动连接与恢复（2.0 开发版）
+
+安装方式见[当前用户插件维护](packaging/maintenance.md)。在完整程序目录执行 `.\manage-crx.cmd check`，首次配置在图板退出后执行 `.\manage-crx.cmd install`。仅查状态不会启动图板。需要原生副本操作时，已配置的客户端会用 `Samples/Mng/Pic8.exb` 的独立工作副本启动图板，核对进程、版本、模块文件及会话。已有图板则复用，不自动关闭弹窗或卸载模块。若工作副本已被另存修改，保留它并停止自动启动。
+
+- 单机版默认智能读取；MCP 保持现有显式模式，支持的读图接口传 `source="auto"` 才启用智能回退。需要严格不启动图板时用 `source="offline"`。自动回退不会把无法验证的原生结果算成成功。
+- 批量标题栏和整套改号传 `resume=true`，预览、确认均使用同样参数。中断后保留输出目录旁的 `.caxa-exb-*`，原参数重新预览，再按确认流程续作。仅复用已核验的副本；未决请求不得更换目录绕过检查。`receipt_required` 表示无法确认原回执，不能重发。此断点不等同于 PDF 打印断点。
 
 源码开发：在 Windows x64 项目根目录，用 Python 3.14 在 `build/desktop-env` 建立虚拟环境，安装 `requirements-desktop.txt` 后执行 `run-desktop.cmd`。构建独立目录需已有 `build/native-2027-candidate/CaxaNativeControl.crx`、官方 Python 3.14.11 x64 嵌入包、uv 和 PowerShell 7。构建依赖与日常使用分开：
 
@@ -124,7 +131,7 @@ graph TD
 
 ## 用 CRX 新建原生 EXB
 
-使用 CAXA 2027 x64 和 [CRX 1.5 候选模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
+使用 CAXA 2027 x64 和 [CRX 1.6 开发模块](native/README.md)，先检查 `caxa_status` 中的 `actions.create_native_exb.available`。旧版 1.0.0 便携包不包含此接口。
 
 `caxa_create_native_exb` 接收 `output_path`（新文件的绝对路径）和 `entities`。第一次只预览；核对内容后，原样带回 `preview_id` 才写图。例如：
 
@@ -196,7 +203,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 | `book_by_paper` | 默认 `false`。开启后按幅面各出一本，如 `PDF/A3/A3合订.pdf`、`PDF/A4/A4合订.pdf`；平放时分册也放输出根目录。各册保持选图顺序，不拆横竖版。 |
 | `book_name` | 可选，如 `全套图纸.pdf`。根目录另存一本，包含筛选后所有图纸。可与分册同时使用；单张 PDF 仍保留。 |
 
-**使用条件**：当前源码或 1.7 候选包配 CRX 1.5，运行一个空闲的中文版 CAXA 电子图板 2027 x64，保留一个已保存的空闲工作图。检查 `caxa_status.actions.batch_print_pdf.available`。需本机已有 `pypdf`、`pypdfium2` 和 `Pillow` 的 Python；可将 `CAXA_REPORT_PYTHON` 指向其 `python.exe`。不启动图板也能从 `caxa_status.plot_pdf` 单独检查整图 PDF 组件。未指定解释器时，先检查默认报表环境，再试 MCP 自身的 Python；若已指定则只检查指定路径，不自动换用其他环境。组件可用不代表驱动和保存框实测通过。旧版 1.4 便携包没有这个入口。
+**使用条件**：当前源码配 CRX 1.6，旧 1.7 候选包配 CRX 1.5，运行一个空闲的中文版 CAXA 电子图板 2027 x64，保留一个已保存的空闲工作图。检查 `caxa_status.actions.batch_print_pdf.available`。需本机已有 `pypdf`、`pypdfium2` 和 `Pillow` 的 Python；可将 `CAXA_REPORT_PYTHON` 指向其 `python.exe`。不启动图板也能从 `caxa_status.plot_pdf` 单独检查整图 PDF 组件。未指定解释器时，先检查默认报表环境，再试 MCP 自身的 Python；若已指定则只检查指定路径，不自动换用其他环境。组件可用不代表驱动和保存框实测通过。旧版 1.4 便携包没有这个入口。
 
 1. Agent 首次调用预览，核对扫描数 `scanned_count`、实际输出图数 `file_count`、图幅统计 `paper_counts`、跳过清单 `skipped`、每张 `paper_mm`、方向及 `output_path`。`books[].pages` 从 1 起对应筛选后 `drawings` 的顺序；无匹配图纸时返回 `no_matching_paper`，不打印。按已指定要求自动核对后，原参数加 `preview_id` 调用。预览不打印、不建输出目录。更改文件（包括跳过的文件）、范围、顺序或位置需重新预览。遇到目标重名、已有同名 PDF、多图页、加长或自定义图幅会停止，不覆盖、不猜纸型。
 2. 图板依次打开临时副本、显示打印与保存对话框、关闭副本并切回原图。不要同时操作图板。批量期间临时关闭驱动的自动打开 PDF 选项，原来开启时逐张恢复；图板可能记住最近的纸张和打印选项。不读取未保存改动，不写原图。
@@ -255,7 +262,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 - **核对预览**：用标题栏唯一的“图纸编号、图号、图样代号、图纸代号”定位。同值图框随改，缺少该格或该格为空则保持原样。明细表只改确认为图号的编号或代号列，保持序号、名称、数量、材料和引线不变。核对 `number_map`、`reference_count` 和各图 `changes`。缺号、重号、目标号已被占用、图框冲突、目标引用不唯一、疑似外购或仅文件名匹配等会阻止整批执行，查看 `problems` 和各图 `issues`，不会猜号。与本次改号无关的未匹配项不等于已核实，整套查漏请另用 `caxa_check_drawing_set`。
 - **另存新目录**：替换示例路径为绝对路径，目标须在原图树外、父目录已存在、目标目录不存在。仅在 `state="preview"` 且内容确认后，才以原参数附 `preview_id` 再调用。不同规则、文件内容、路径或选项需重新预览。`naming` 默认为 `original`，另可选 `number` 或 `number_name`。所有图纸平放在同一层，重名不覆盖，未改的文件按原字节复制。
 - **交付和回读**：`state="renumber_verified"`、`published=true`、`references_verified=true` 表示整套原生重读和内部引用核对通过；对改动过且有明细行的装配图还要看 `links_verified=true`。总有 `changes.json`，默认附 `图纸目录.xlsx`（含“改号明细”，需工作簿组件；不需要时传 `include_catalog=false`）。校验不通过不发布半套。遇到 `outcome_unknown`，只查原请求回执，不自动重发。
-- **可选整图 PDF**：`include_pdf=true` 从改号后的 EXB 打印**全套**同名 PDF，与 EXB 放在一起。需中文版 CAXA 2027、CRX 1.5 和 [PDF 组件](#exb-批量打印-pdf)，图板空闲，建议只打开独立样图。按实际图幅、极限图形、自动填满打印；若需按图幅分组、分册，可先不附 PDF，再对成品目录用 `caxa_batch_print_pdf`。原生打印会切换窗口，返回原图页后可能显示修改标记，不替用户保存或关闭活动图。
+- **可选整图 PDF**：`include_pdf=true` 从改号后的 EXB 打印**全套**同名 PDF，与 EXB 放在一起。开发版需中文版 CAXA 2027、CRX 1.6 和 [PDF 组件](#exb-批量打印-pdf)，图板空闲，建议只打开独立样图。按实际图幅、极限图形、自动填满打印；若需按图幅分组、分册，可先不附 PDF，再对成品目录用 `caxa_batch_print_pdf`。原生打印会切换窗口，返回原图页后可能显示修改标记，不替用户保存或关闭活动图。
 
 ## 整套交付与轮廓合订
 
@@ -597,7 +604,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 先请 Agent “检查本次连接的版本、目录和可执行操作，不启动图板”。`caxa_status` 和 `--check` 共用检测，`service` 标明服务、运行环境和包内清单是否一致，`crx` 单独显示连接。`actions` 是环境条件，不是图纸验收。Excel 检查组件路径，未试写。信息处理组件注册不代表许可或能打开文件，未接入编辑。
 
-**开发源码的连接诊断**：先看 `connection.state`、`message` 和 `next_action`。`crx.state=plugin_not_connected` 只表示找不到通信管道。`host_blocked` 应先核对弹窗；`loaded_without_pipe` 表示已观察到已知模块但没有管道，不要重复加载。`caxa_launch()` 会短暂等待初始化，检查 `native_ready`，不要只看 `is_running`。它尚不会自动加载插件。
+**开发源码的连接诊断**：先看 `connection.state`、`message` 和 `next_action`。`crx.state=plugin_not_connected` 只表示找不到通信管道。`host_blocked` 应先核对弹窗；`loaded_without_pipe` 表示已观察到已知模块但没有管道，不要重复加载。`caxa_launch()` 会短暂等待初始化，检查 `native_ready`，不要只看 `is_running`。配置[当前用户自动加载](packaging/maintenance.md)后，原生副本操作可直接启动已安装的图板；未配置时不擅自登记插件。
 
 在项目根目录执行 `python server.py --diagnose` 可只读输出脱敏摘要，不会启动图板或写文件。建议在异常发生时和恢复后各采集一次。完整 `--check` 包含本机路径和窗口标题，不宜直接外发。旧版 1.7 便携包不含此选项。
 

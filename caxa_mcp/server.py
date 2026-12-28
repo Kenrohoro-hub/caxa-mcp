@@ -120,19 +120,23 @@ async def caxa_status(plot_output_folder: Optional[str] = None) -> dict[str, Any
 @mcp.tool()
 def caxa_launch(print_work_drawing: Optional[str] = None) -> Dict[str, Any]:
     """
-    Launch CAXA CAD if not running, or bring its window to the foreground.
+    Launch CAXA CAD if not running, or reuse the single verified host.
     不指定工作图时等待启动中的 CRX，检查 native_ready 和 connection，窗口出现不等于插件就绪。
     可传已保存的 EXB 工作图绝对路径供打印前切换。仅通过已连接的 CRX 打开，不保存或关闭当前图。
     未连接时不重发；用 caxa_status 查看 print_session。不会更改自动加载设置。
     """
     if print_work_drawing is None:
-        return connection.after_launch(controller.launch(), native.caxa_native_status)
+        return connection.launch(controller, native.caxa_native_status)
     path = Path(print_work_drawing)
     if not path.is_absolute() or path.suffix.lower() != '.exb' or not path.is_file():
         raise ValueError('请指定已保存的 EXB 工作图绝对路径。')
     with _desktop_operation():
-        host = controller.launch()
-        crx = native.caxa_native_status()
+        host = controller.get_status()
+        if not host.get('pids'):
+            host = connection.launch(controller, native.caxa_native_status)
+            if not host['native_ready']:
+                return dict(host,work_drawing_ready=False,reason=host['connection']['state'])
+        crx = native.ensure_native_ready()
         pid = crx.get('pid')
         if crx['state'] != 'ready' or not pid or host.get('pids') != [pid]:
             return dict(host,work_drawing_ready=False,crx=crx,

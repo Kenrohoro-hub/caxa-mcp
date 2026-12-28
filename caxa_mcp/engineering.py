@@ -201,7 +201,7 @@ def audit(scan,policy,source,scope=None):
     if not hits:
         findings.append(dict(rule='规则匹配',issue='no_matching_rules',severity='error',file=''))
     return dict(findings=findings,counts=dict(Counter(i['severity'] for i in findings)),hits=dict(hits),repairs=repairs,
-                source=source,notes_source='offline' if any(r.notes for r in policy.rules) else None)
+                source=source,**ds._file_sources(source, scan),notes_source='offline' if any(r.notes for r in policy.rules) else None)
 
 
 def _audit_report(result):
@@ -211,7 +211,7 @@ def _audit_report(result):
         dict(name='规则命中',headers=['规则','匹配图纸数'],rows=[list(pair) for pair in result['hits'].items()])])
 
 
-def caxa_audit_project(folder_path:str, rules_path:str, source:Literal['offline','native_file']='offline',
+def caxa_audit_project(folder_path:str, rules_path:str, source:sheets.SavedSource='offline',
                        recursive:bool=False, output_path:str|None=None, offset:int=0, limit:int=50,
                        revision:str|None=None) -> dict:
     """按企业 JSON 规则分模板、总装/部装/零件核对必填、图号、文件名、阶段格及技术要求。只读。
@@ -242,7 +242,7 @@ def caxa_audit_project(folder_path:str, rules_path:str, source:Literal['offline'
 
 
 def caxa_compare_usage(before_folder:str,after_folder:str,root_number:str,machines:StrictInt=1,
-                       after_root_number:str|None=None,source:Literal['offline','native_file']='offline',
+                       after_root_number:str|None=None,source:sheets.SavedSource='offline',
                        recursive:bool=False,renumber_manifest:str|None=None,output_path:str|None=None,
                        offset:int=0,limit:int=50,revision:str|None=None) -> dict:
     """按整机台数比较两版多级末级用量。分类、材料、单位、规格和型号分别列出，不换算，不是采购指令。
@@ -303,4 +303,4 @@ def caxa_compare_usage(before_folder:str,after_folder:str,root_number:str,machin
         receipt=reports._save_excel(reports._output(output_path),report,check)
     return dict(state='usage_partial' if issues else 'usage_compared',revision=stamp,machines=machines,
                 changes=sheets._page(changes,offset,limit),issues=sheets._page(issues,offset,limit),
-                excluded_branches=sum(i['excluded'] for i in issues),procurement_approved=False,**receipt)
+                excluded_branches=sum(i['excluded'] for i in issues),procurement_approved=False,**ds._file_sources(source, *scans),**receipt)

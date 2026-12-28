@@ -55,7 +55,7 @@ def _installation(root, tool_count):
                   build.get('MCP tools') == str(tool_count)) if portable else None
     service = {'version': __version__, 'tool_count': tool_count, 'directory': str(root),
                'executable': sys.executable, 'python': platform.python_version(),
-               'build_commit': build.get('Server commit'), 'expected_crx': '1.5',
+               'build_commit': build.get('Server commit'), 'expected_crx': connection.EXPECTED_CRX,
                'manifest_consistent': consistent, 'crx_sha256': digest, 'crx_manifest_matches': matches}
     return service, dict(bundled_crx=str(module) if consistent else None,
                          candidate_crx=str(module) if digest and not portable else None)

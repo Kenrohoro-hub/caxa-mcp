@@ -13,6 +13,8 @@
 #error This CAXA 2027 probe requires MSVC v142 x64 and shared MFC.
 #endif
 
+#pragma comment(lib, "ole32.lib")
+std::string module_path_json(const wchar_t* path);
 std::string query_current_circles();
 std::string read_sheet(const std::wstring& path);
 std::string advance_plot();
@@ -23,11 +25,14 @@ std::string open_exb(const std::wstring& path);
 namespace {
 const wchar_t* kClass = L"CaxaMcpProbe.Dispatch.2";
 const UINT kRun = WM_APP + 1;
-constexpr size_t kMaxRequest = 4096;
+constexpr size_t kMaxRequest = 4096 + 33; // optional @session suffix
 const std::string zero(32, '0');
 HWND window = nullptr;
 HANDLE pipe = INVALID_HANDLE_VALUE, stopping = nullptr;
 HANDLE worker = nullptr;
+std::string session, modulePath;
+bool unloading = false, registered = false;
+unsigned repairs = 0;
 Concurrency::critical_section guard;
 std::string activeId, receipt;
 std::wstring activePayload;
@@ -44,7 +49,8 @@ unsigned pendingCallbacks = 0;
 std::string field(const char* state) {return std::string("\"state\":\"") + state + "\"";}
 std::string wrap(const std::string& key, const std::string& body) {
     char pid[11]; _ultoa_s(GetCurrentProcessId(), pid, _countof(pid), 10);
-    return "{\"protocol\":2,\"pid\":" + std::string(pid) + ",\"request_id\":\"" + key + "\"," + body + "}";
+    return "{\"protocol\":2,\"pid\":" + std::string(pid) + ",\"session_id\":\"" + session +
+        "\",\"request_id\":\"" + key + "\"," + body + "}";
 }
 std::wstring decode_utf8(const std::string& utf8) {
     if (utf8.empty()) return {};
@@ -72,7 +78,14 @@ std::string dispatch(const std::string& msg) {
     const auto split = header.find("\",\"");
     if (header.compare(0,2,"[\"") || split == std::string::npos || header.size() != split + 37 ||
         header.compare(header.size()-2,2,"\"]")) return wrap(zero, field("bad_request"));
-    const auto op = header.substr(2,split-2), key = header.substr(split+3,32);
+    auto op = header.substr(2,split-2);
+    const auto key = header.substr(split+3,32);
+    const auto suffix = op.find('@');
+    if (suffix != std::string::npos) {
+        if (op.substr(suffix+1) != session)
+            return wrap(key,field("not_started") + ",\"reason\":\"session_changed\"");
+        op.resize(suffix);
+    }
     if (key.find_first_not_of("0123456789abcdef") != std::string::npos ||
         (key != zero && (key[12] != '4' || std::string("89ab").find(key[16]) == std::string::npos)))
         return wrap(zero, field("bad_request"));
@@ -84,7 +97,12 @@ std::string dispatch(const std::string& msg) {
     if (writeCopy && (path.empty() || path.find(L'\r') != std::wstring::npos)) return wrap(key, field("bad_request"));
     if (needsPath && !valid_path(path)) return wrap(key, field("bad_request") + ",\"reason\":\"invalid_exb_path\"");
     Concurrency::critical_section::scoped_lock lock(guard);
-    if (op == "status" && key == zero) return wrap(key, field("ready") + ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\",\"plot_original_guard\",\"inspect_pages_copy\",\"inspect_text_copy\",\"edit_text_copy\",\"replace_title_copy\",\"transform_copy\",\"convert_version_copy\",\"conversion_page_inventory\",\"inspect_title_copy\",\"plot_recovery_v2\",\"profile_xy_guard\"],\"plugin_version\":\"1.5\"");
+    if (unloading && key == zero) return wrap(key,field("unloading"));
+    if (op == "status" && key == zero) return wrap(key, field("ready") +
+        ",\"module_path\":" + modulePath +
+        ",\"pipe_repairs\":" + std::to_string(repairs) +
+        ",\"operation_busy\":" + (pendingCallbacks || phase==Phase::queued || phase==Phase::running ? "true" : "false") +
+        ",\"capabilities\":[\"query_current_circles\",\"open_exb\",\"read_sheet\",\"inspect_copy\",\"fill_copy\",\"edit_bom_copy\",\"inspect_design_copy\",\"resize_circles_copy\",\"replace_frame_copy\",\"edit_rows_copy\",\"audit_links_copy\",\"draw_copy\",\"draft_annotations\",\"inspect_profile_copy\",\"explicit_clear\",\"inspect_paper_copy\",\"plot_pdf_copy\",\"plot_original_guard\",\"inspect_pages_copy\",\"inspect_text_copy\",\"edit_text_copy\",\"replace_title_copy\",\"transform_copy\",\"convert_version_copy\",\"conversion_page_inventory\",\"inspect_title_copy\",\"plot_recovery_v2\",\"profile_xy_guard\",\"session_guard\"],\"plugin_version\":\"1.6\"");
     if (key == zero || (op != "status" && op != "query" && op != "cancel_queued" && !needsPath && !copy)) return wrap(key,field("bad_request"));
     if (activeId == key) {
         if (op == "cancel_queued" && phase == Phase::queued) { phase = Phase::final; receipt = field("not_started"); }
@@ -97,6 +115,7 @@ std::string dispatch(const std::string& msg) {
     }
     for (const auto& item : pastPlots) if (item.first == key) return wrap(key, item.second);
     for (const auto& item : pastCopies) if (item.first == key) return wrap(key, item.second);
+    if (unloading) return wrap(key,field("outcome_unknown") + ",\"reason\":\"unloading\"");
     if (op != "query" && !needsPath && !copy) return wrap(key, field("unknown_request"));
     if (pendingCallbacks || phase == Phase::queued || phase == Phase::running) return wrap(key,field("not_started") + ",\"reason\":\"other_operation_busy\"");
     if (phase == Phase::final && activeOp == "plot_pdf_copy") {
@@ -179,9 +198,20 @@ HANDLE create_pipe() {
 unsigned __stdcall serve(void*) {
     bool connected = false, answered = false; ULONGLONG since = 0;
     while (WaitForSingleObject(stopping,10) == WAIT_TIMEOUT) {
+        // Repair the transport on its owner thread. Never dispatch a request twice.
+        if (pipe == INVALID_HANDLE_VALUE) {
+            if (WaitForSingleObject(stopping,500) != WAIT_TIMEOUT) break;
+            try { pipe = create_pipe(); } catch (...) { continue; }
+            if (pipe != INVALID_HANDLE_VALUE) ++repairs;
+            continue;
+        }
         if (!connected) {
             BOOL got = ConnectNamedPipe(pipe,nullptr); auto e = got ? ERROR_SUCCESS : GetLastError();
-            if (!got && e != ERROR_PIPE_CONNECTED) { if (e == ERROR_NO_DATA) DisconnectNamedPipe(pipe); continue; }
+            if (!got && e != ERROR_PIPE_CONNECTED) {
+                if (e == ERROR_NO_DATA) DisconnectNamedPipe(pipe);
+                else if (e != ERROR_PIPE_LISTENING) {CloseHandle(pipe); pipe=INVALID_HANDLE_VALUE;}
+                continue;
+            }
             connected = true; answered = false; since = GetTickCount64();
         }
         DWORD available=0;
@@ -191,8 +221,10 @@ unsigned __stdcall serve(void*) {
         if (available && !answered) {
             char buf[kMaxRequest]; DWORD nr=0, nw=0;
             if (ReadFile(pipe,buf,sizeof(buf),&nr,nullptr)) {
-                auto reply = dispatch(std::string(buf,nr));
-                if (WriteFile(pipe,reply.data(),static_cast<DWORD>(reply.size()),&nw,nullptr) && nw == reply.size()) {answered = true; continue;}
+                try {
+                    auto reply = dispatch(std::string(buf,nr));
+                    if (WriteFile(pipe,reply.data(),static_cast<DWORD>(reply.size()),&nw,nullptr) && nw == reply.size()) {answered = true; continue;}
+                } catch (...) { /* Client must query its original ID, never resubmit. */ }
             }
             DisconnectNamedPipe(pipe); connected = false;
         }
@@ -205,15 +237,37 @@ void stop() {
     if (pipe != INVALID_HANDLE_VALUE) {CloseHandle(pipe); pipe=INVALID_HANDLE_VALUE;}
     if (stopping) {CloseHandle(stopping); stopping=nullptr;}
     if (window) {DestroyWindow(window); window=nullptr;}
-    UnregisterClassW(kClass,_hdllInstance);
+    if (registered) {UnregisterClassW(kClass,_hdllInstance); registered=false;}
 }
+const wchar_t* initStage = L"session";
 bool start() {
+    unloading=false;
+    GUID id{};
+    if (FAILED(CoCreateGuid(&id))) return false;
+    session.clear();
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i=0; i<sizeof(id); ++i) {
+        const unsigned char b=reinterpret_cast<unsigned char*>(&id)[i];
+        session+=hex[b>>4]; session+=hex[b&15];
+    }
+    wchar_t path[2048]={};
+    DWORD n=GetModuleFileNameW(_hdllInstance,path,_countof(path));
+    if (!n || n>=_countof(path)) return false;
+    modulePath=module_path_json(path);
+    initStage=L"dispatcher_class";
     WNDCLASSW wc = {}; wc.hInstance=_hdllInstance; wc.lpszClassName=kClass; wc.lpfnWndProc=process;
     if (!RegisterClassW(&wc)) return false;
+    registered=true;
+    initStage=L"dispatcher_window";
     window=CreateWindowExW(0,kClass,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,_hdllInstance,nullptr);
     if (!window) return false;
-    stopping=CreateEventW(nullptr,TRUE,FALSE,nullptr); pipe=create_pipe();
-    if (!stopping || pipe==INVALID_HANDLE_VALUE) return false;
+    initStage=L"stop_event";
+    stopping=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    if (!stopping) return false;
+    initStage=L"local_pipe";
+    pipe=create_pipe();
+    if (pipe==INVALID_HANDLE_VALUE) return false;
+    initStage=L"worker";
     worker=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,serve,nullptr,0,nullptr));
     return worker != nullptr;
 }
@@ -224,10 +278,14 @@ public:
         auto rc = AcRxArxApp::On_kInitAppMsg(p);
         if (rc != AcRx::kRetOK) return rc;
         try {if (start()) return rc;} catch (...) {}
+        OutputDebugStringW(L"CAXA-MCP CRX 1.6 initialization failed: ");
+        OutputDebugStringW(initStage);
         stop(); AcRxArxApp::On_kUnloadAppMsg(p); return AcRx::kRetError;
     }
     AcRx::AppRetCode On_kUnloadAppMsg(void* p) override {
-        {Concurrency::critical_section::scoped_lock lock(guard); if (phase == Phase::running || pendingCallbacks) return AcRx::kRetError;}
+        {Concurrency::critical_section::scoped_lock lock(guard);
+         if (phase==Phase::queued || phase == Phase::running || pendingCallbacks) return AcRx::kRetError;
+         unloading=true;}
         stop(); return AcRxArxApp::On_kUnloadAppMsg(p);
     }
     void RegisterServerComponents() override {}

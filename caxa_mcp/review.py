@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 import json
 import math
-from typing import Any, Literal
+from typing import Any
 
 from . import batch, design, exb_workflow as exb, sheets
 
@@ -14,7 +14,7 @@ def _load(file_path, space_name, revision=None):
         raise ValueError('No readable offline sheet. For a current-format EXB use native_file.')
     pages = [p for p in doc.spaces if space_name is None or p.name.value == space_name]
     if len(pages) != 1:
-        raise ValueError('Supply one exact space_name from caxa_list_exb_pages.')
+        raise sheets._SpaceSelectionError('Supply one exact space_name from caxa_list_exb_pages.')
     return path, data, actual, doc, pages[0]
 
 
@@ -197,10 +197,10 @@ def _compare(left, right, *, fields_only=False):
     return changes, unknown
 
 
-def caxa_compare_exb(before_path: str, after_path: str, source: Literal['offline','native_file']='offline',
+def caxa_compare_exb(before_path: str, after_path: str, source: sheets.SavedSource='offline',
                      space_name: str | None = None, offset: int = 0, limit: int = 50,
                      revision: str | None = None) -> dict[str, Any]:
-    """Compare two saved EXBs on the same page. Offline display caches or CRX 0.9 native_file, never mixed.
+    """Compare two saved EXBs on the same page. Auto uses native_file for both if either offline read is incomplete.
 
     Reports title, frame fields, BOM by exact serial, and diameter differences grouped by layer and exact
     center. Ambiguous blocks/tables stay unresolved. Not a full graphical or dimension comparison.
@@ -209,19 +209,35 @@ def caxa_compare_exb(before_path: str, after_path: str, source: Literal['offline
     if offset and not revision:
         raise ValueError('Supply the first comparison revision.')
     inputs = [design._source(p) for p in (before_path,after_path)]
+    reason = None
+    if source == 'auto':
+        # A comparison must use the same representation on both sides.
+        try:
+            a,b = [_snapshot(p,data,space_name,'offline') for p,data,_ in inputs]
+        except sheets._SpaceSelectionError:
+            raise
+        except ValueError:
+            reason = 'unsupported_offline'
+        else:
+            reason = sheets._fallback_reason(a) or sheets._fallback_reason(b)
+        source = 'native_file' if reason else 'offline'
+        info = sheets._auto_result({}, reason)
+    else:
+        info = {'source': source}
     stamp = exb._revision(json.dumps([source,space_name,[(str(p),rev) for p,_,rev in inputs]]).encode())
     if revision is not None and stamp!=revision:
         raise ValueError('Comparison inputs changed. Restart the comparison.')
-    try:
-        a,b = [_snapshot(p,data,space_name,source) for p,data,_ in inputs]
-    except design._ReceiptError as error:
-        return error.result
+    if source != 'offline' or 'requested_source' not in info:
+        try:
+            a,b = [_snapshot(p,data,space_name,source) for p,data,_ in inputs]
+        except design._ReceiptError as error:
+            return {**error.result, **info} if reason else error.result
     if a['space_name']!=b['space_name']:
         raise ValueError('Different drawing pages; cannot infer correspondence.')
     changes, unknown = _compare(a,b)
     for p,_,rev in inputs:
         batch._read_unchanged(p,rev)
-    return dict(state='compared', source=source, revision=stamp, space_name=a['space_name'],
+    return dict(state='compared', **info, revision=stamp, space_name=a['space_name'],
                 before_revision=inputs[0][2], after_revision=inputs[1][2], unresolved=unknown,
                 reader_complete=[s.get('reader_complete') for s in (a,b)], full_drawing_verified=False,
                 scope='sheet_fields_table_callout_display_and_direct_circle_groups_only',
