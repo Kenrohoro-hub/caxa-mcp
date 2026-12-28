@@ -80,6 +80,8 @@
 
 **回归和证据**：完整回归 341 项通过；新增验证入口后另跑维护测试及单机版 `verify-desktop.py <Samples> --live`。本地记录在 `build/live16.jsonl`、`build/connection-recovery16.json`、`build/real16-a03c2207/`、`build/parallel16-b7445c32/` 和 `build/qa16-regression.log`，不随源码分发。
 
+**MCP 独立目录验收**：`build/MCP 连接验收-498bc1d/` 使用该提交的服务、CRX 1.6 和原 1.7 包的内嵌运行环境，未制作发布 ZIP。`manage-crx.cmd verify` 复用图板读回 Pic8 的 203 个实体。另从不同工作目录按 [AGY 接入说明](../packaging/README.md#使用-agy-命令行接入)中的程序和参数启动，标准 MCP 客户端核对清单、64 个工具和 CRX，再以 `native_file` 读取 HM-00 副本的 8 行明细，输入字节未变。此项验证服务端，不代表 AGY 客户端验收。
+
 **下一交付**：在获准的无开发环境第二台电脑完成首次安装、AGY 实读、重启复测、升级失败回滚和撤销登记，记录原故障与恢复对照。当前没有第二台机器和已配置的 AGY 测试入口，未改 AGY 设置，未重启系统。
 
 **历史：单机版 CRX 1.5 开发目录（非发布包）**：独立 Windows 运行目录不含 MCP 库。通过桌面窗口处理函数验收，文件选择和确认使用自动输入，实际执行与回读未替换。

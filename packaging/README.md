@@ -7,7 +7,21 @@
 1. **完整解压** ZIP 到本机，例如 `D:\工具\CAXA-MCP-Portable`，保留 `runtime` 和 `crx` 目录。不要在 ZIP 内直接双击执行。
 2. **连接 Agent。** 双击 `run-app.cmd`，复制它按当前电脑路径生成的 `[mcp_servers.caxa]` 配置到 Codex 的 MCP 配置文件 `config.toml`。如果已有 `caxa` 条目，替换原条目，不要重复添加。保存后重新连接 Codex。该脚本只输出配置，不自动改设置、不启动图板。移动文件夹后重新生成配置。
 3. **配置自动加载（可选）。** 中文 CAXA 电子图板 2027 x64 首次运行后正常退出，在本目录运行 `./manage-crx.cmd install`。日后需要原生读写时自动启动，使用官方 Pic8 样图的独立副本避开“新建”弹窗。单纯快速读取无需配置。纯便携模式可手动加载配套插件。见[维护说明](maintenance.md)。
-4. **检查连接。** 在新对话中说「用 CAXA MCP 检查连接」。`caxa_status` 的 `crx` 字段应返回 `plugin_connected=true`、`plugin_version=1.6`。检查 `service.manifest_consistent=true`，确认服务版本、工具数量及磁盘上的插件摘要符合随包清单。若 `print_session.next_action` 为 `check_package`，不要加载该文件，先核对解压目录。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+4. **验证读图。** `caxa_status` 只检查状态，不启动图板。已安装自动加载时，运行 `.\manage-crx.cmd verify`，看到 `sample_verified` 后再用 Agent 查状态。此时应看到 `crx.plugin_connected=true`、`crx.plugin_version=1.6` 和 `service.manifest_consistent=true`。若 `print_session.next_action` 为 `check_package`，先核对解压目录。多个 2027 实例并行时，插件不会猜选目标。多版本或非标准目录时，给 MCP 的 `CAXA_PATH` 指定 **2027 安装目录下的 `Bin/CDRAFT_M.exe`** 完整路径。
+
+### 使用 AGY 命令行接入
+
+仅适用于有 `server.py` 的 MCP 目录，不是图纸助手目录。在 PowerShell 7 中进入该目录，先运行 `agy mcp list`。如果已存在 `caxa`，先核对原配置；以下注册命令会更新同名项，不要覆盖需要保留的设置。确认要登记时执行：
+
+```powershell
+$python = (Resolve-Path -LiteralPath '.\runtime\python.exe' -ErrorAction Stop).Path
+$server = (Resolve-Path -LiteralPath '.\server.py' -ErrorAction Stop).Path
+agy mcp add caxa -- "$python" -B -u "$server"
+```
+
+移动目录后需要更新 AGY 中的启动路径，不需要重复登记 CRX。另一种方法是执行 `.\run-app.cmd --config generic`，按客户端支持的格式合并其中的 `caxa` 配置，不要替换其他服务。
+
+注册后新开 AGY 对话，提供官方 `Samples\S00-000\HM-00.exb` 副本的完整路径，要求“只调用 `caxa_read_bom`，指定 `source=native_file`，报告来源和明细行数，不保存、不改图”。原版样图应读到 8 行，来源为 `native_file`。只看到工具列表、离线读取成功或 `verify` 通过，都不能证明 AGY 已成功调用。若仍未连接，先执行 `.\run-app.cmd --diagnose`，保留脱敏结果再处理，避免反复重载。
 
 **整套图纸核对**：`caxa_check_drawing_set` 可传 `expected_title_fields`、`expected_frame_fields`，例如核对阶段标记和图框登记。按实际模板字段名和原文比较，空字符串要求该格存在且为空。将同样要求传给 `caxa_prepare_delivery` 后，差异或无法核实会阻止交付。离线只能核对显示缓存，不替代原生读取。
 
