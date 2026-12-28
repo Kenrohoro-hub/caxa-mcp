@@ -1,6 +1,7 @@
 """Renumber one saved EXB set and its direct native BOM references on verified copies."""
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -225,7 +226,7 @@ def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
         if len(group) > 1:
             for row in group:
                 row['issues'].append('多张图纸交付文件名相同。')
-    if include_catalog:
+    if include_catalog and os.environ.get('CAXA_DESKTOP_XLSX') != 'local':
         try:
             reports._node()
         except RuntimeError as exc:

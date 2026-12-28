@@ -12,7 +12,7 @@ from unittest.mock import patch
 os.environ['QT_QPA_PLATFORM']='offscreen'
 import desktop
 from caxa_mcp import plot_pdf, title_excel, local_excel, review, preview_image
-from caxa_mcp.desktop import QApplication, Window, QDialog, QTabWidget, QFileDialog, Qt, STYLE
+from caxa_mcp.desktop import QApplication, Window, QDialog, QTabWidget, QFileDialog, Qt, STYLE, number_pairs, QTableWidget
 from openpyxl import load_workbook
 
 
@@ -39,11 +39,45 @@ def check():
     drain()
     window.maintain('check','检查配置');drain()
     assert '随包 CRX 1.6 已通过摘要校验' in window.maintenance_log.toPlainText()
+    assert number_pairs('001\t002\n03\t04\n')=={'001':'002','03':'04'}
+    for invalid in ('','1','1\t','1\t2\t3','1\t2\n1\t3','1\tX\n2\tx','1\t=2','A\ta'):
+        try:number_pairs(invalid)
+        except ValueError:continue
+        raise AssertionError(invalid)
     if sys.argv[2:]==['--live']:
         window.maintain('verify','启动并验证样图');drain()
         result=window.maintenance_log.toPlainText()
         assert '样图验证通过' in result and 'Pic8.exb' in result and '原图未改变' in result
         print(result)
+        with TemporaryDirectory(prefix='整套改号 ') as tmp:
+            src=Path(tmp)/'输入';src.mkdir()
+            out=Path(tmp)/'输出'
+            for name in ('HM-00.exb','HM-00-0003.exb'):
+                shutil.copyfile(samples/'S00-000'/name,src/name)
+            before={p.name:p.read_bytes() for p in src.iterdir()}
+            window.scan(src);drain()
+            window.pairs.setPlainText('HM-00-0003\tTEST-003')
+            window.number_naming.setCurrentIndex(1)
+            previews=[]
+            def confirm(dialog):
+                grid=dialog.findChild(QTableWidget)
+                previews.append([[grid.item(i,j).text() for j in range(grid.columnCount())] for i in range(grid.rowCount())])
+                return int(len(previews)==2)
+            with patch.object(window,'destination',return_value=str(out)),patch.object(QDialog,'exec',confirm),\
+                    patch.dict(os.environ,CAXA_REPORT_NODE='missing'):
+                window.renumber_job();drain()
+                assert len(previews)==1 and not out.exists()
+                assert any('序号 3' in row[1] and row[2:4]==['HM-00-0003','TEST-003'] for row in previews[0])
+                assert any('标题栏' in row[1] for row in previews[0])
+                window.renumber_job();drain()
+            assert previews[0]==previews[1] and (out/'TEST-003.exb').is_file()
+            assert (out/'changes.json').is_file() and '已核验 2 张' in window.note.text()
+            book=load_workbook(out/'图纸目录.xlsx',read_only=True)
+            try:
+                assert any(str(r[4])=='3' and r[5:7]==('HM-00-0003','TEST-003') for r in book['改号明细'].values)
+            finally:book.close()
+            assert before=={p.name:p.read_bytes() for p in src.iterdir()}
+            print('PASS: native desktop renumber, cancel, title, BOM serial 3, local Excel, source unchanged')
     with TemporaryDirectory(prefix='图纸助手 离线 ') as tmp:
         parent=Path(tmp).resolve()
         src=parent/'样图'
@@ -55,6 +89,7 @@ def check():
         assert len(originals)==18
         assert window.mode.currentText()=='智能读取'
         window.mode.setCurrentIndex(1)
+        assert not window.pairs.toPlainText()
         window.scan(src);drain()
         assert window.grid.rowCount()==18 and window.number.text()=='RS250'
         window.search.setText('RS250-10.exb');window.mark(True)

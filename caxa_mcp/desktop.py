@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPush
     QAbstractItemView, QFileDialog, QDialog, QMessageBox, QPlainTextEdit, QSpinBox,
     QSplitter, QProgressBar, QTabWidget)
 from . import (__version__, connection, drawing_set, assembly, batch, reports, review, preview_image, native,
-               version_convert, plot_pdf, plot_set, delivery, sheets, title_excel, bom_excel)
+               version_convert, plot_pdf, plot_set, delivery, sheets, title_excel, bom_excel, renumber)
 
 STYLE='''
 QWidget {font: 10pt "Microsoft YaHei UI"; color:#1c3449; background:#f1f5f8;}
@@ -90,6 +90,28 @@ def sheet_patch(data, entries):
     return patch
 
 
+def number_pairs(text):
+    mapping={}
+    targets=set()
+    for i,row in enumerate(text.split('\n'),1):
+        if not row:continue
+        cells=row.split('\t')
+        if len(cells)!=2:
+            raise ValueError(f'第 {i} 行需两列，请从 Excel 复制旧图号和新图号，不含表头。')
+        old,new=cells
+        try:
+            renumber._validate_rule({old:new},None,None)
+        except ValueError as exc:
+            raise ValueError(f'第 {i} 行：{exc}') from exc
+        if old in mapping:raise ValueError(f'第 {i} 行旧图号重复：{old}')
+        if new.casefold() in targets:raise ValueError(f'第 {i} 行新图号重复：{new}')
+        if old.casefold()==new.casefold():raise ValueError(f'第 {i} 行图号未变或仅大小写不同。')
+        mapping[old]=new
+        targets.add(new.casefold())
+    if not 1<=len(mapping)<=128:raise ValueError('请输入 1 至 128 组图号。')
+    return mapping
+
+
 def display_plan(plan):
     rows=[]
     for r in plan.get('drawings',[]):
@@ -139,7 +161,7 @@ class Window(QMainWindow):
         self.grid.currentCellChanged.connect(lambda *_:self.focus_changed())
         self.split=QSplitter(Qt.Vertical);self.split.addWidget(self.grid);self.tabs=QTabWidget();self.split.addWidget(self.tabs)
         self.split.setSizes([400,235]);box.addWidget(self.split,1)
-        self.tab('图纸详情',self.details);self.tab('标题栏',self.titles);self.tab('打印 PDF',self.printing)
+        self.tab('图纸详情',self.details);self.tab('标题栏',self.titles);self.tab('整套改号',self.numbering);self.tab('打印 PDF',self.printing)
         self.tab('版本转换与整理',self.convert);self.tab('统计与 Excel',self.export)
         self.tab('插件维护',self.maintenance);self.tab('任务记录',self.history)
         self.bar=QProgressBar();self.bar.setTextVisible(False);self.bar.setFixedHeight(4);self.bar.setRange(0,1);box.addWidget(self.bar)
@@ -161,6 +183,25 @@ class Window(QMainWindow):
         self.sync=QCheckBox('只填写当前高亮零件图，并按图号同步勾选的装配明细')
         b.addLayout(line(QLabel('阶段标记'),self.stage,QLabel('填写字段'),self.role,self.value));b.addWidget(self.sync)
         b.addLayout(line(label('仅处理勾选项。图号不是序号。原生修改只另存副本。'),None,button('预览批量填写',self.fill,True)));b.addStretch()
+
+    def numbering(self,b):
+        b.addWidget(label('按标题栏图号匹配，联动图框和装配明细编号，不改序号。整个工程另存，包含未勾选的图纸。'))
+        self.pairs=QPlainTextEdit()
+        self.pairs.setPlaceholderText('从 Excel 粘贴两列：旧图号 → 新图号（不含表头）。手输时用 Tab 分隔，每行一组。')
+        b.addWidget(self.pairs,1)
+        self.number_naming=combo(['保留原文件名','按新图号','按新图号和图名'])
+        b.addLayout(line(QLabel('副本命名'),self.number_naming,button('清空映射',self.pairs.clear),
+                         None,button('预览整套改号',self.renumber_job,True)))
+
+    def renumber_job(self):
+        if not self.ready(selected=False):return
+        try:mapping=number_pairs(self.pairs.toPlainText())
+        except ValueError as exc:return self.fail(str(exc))
+        out=self.destination('改号')
+        if out:self.plan('整套改号',renumber.caxa_renumber_drawing_set,dict(
+            folder_path=str(self.root),output_folder=out,recursive=self.recursive,
+            number_map=mapping,naming=['original','number','number_name'][self.number_naming.currentIndex()],
+            include_catalog=True,resume=True))
 
     def printing(self,b):
         self.paper=combo(['所有标准图幅','仅 A3 和 A4','仅 A3','仅 A4']);self.group=QCheckBox('按幅面分目录');self.group.setChecked(True)
@@ -303,6 +344,7 @@ class Window(QMainWindow):
         if not self.job:self.scan(e.mimeData().urls()[0].toLocalFile())
 
     def invalidate(self):
+        self.pairs.clear();self.number_naming.setCurrentIndex(0)
         self.root=None;self.rows=[];self.grid.setRowCount(0);self.count_rows();self.number.clear();self.note.setText('请重新扫描工程。')
         self.stage.clear();self.role.setCurrentIndex(0);self.value.clear();self.sync.setChecked(False)
 
@@ -446,7 +488,19 @@ class Window(QMainWindow):
             if result.get('state')!='preview' or not result.get('preview_id'):return self.result(result)
             d=QDialog(self);d.setWindowTitle(title+' · 核对后另存');d.resize(880,580);b=QVBoxLayout(d)
             b.addWidget(label(f"{title}   /   {len(result.get('drawings',[]))} 张    ·    {args.get('output_folder') or result.get('output_folder','')}",'heading'))
-            preview=QPlainTextEdit();preview.setReadOnly(True);preview.setPlainText(display_plan(result));b.addWidget(preview)
+            if result.get('operation')=='renumber_drawing_set':
+                b.addWidget(label(f"整套另存（不限勾选） · 改号 {result['number_count']} 个 · 改动 {result['changed_file_count']} 张 · 联动明细 {result['reference_count']} 行 · 已完成 {result.get('completed_files',0)} 张"))
+                grid=table(['原文件','位置','原图号','新图号','副本文件'])
+                for row in result['drawings']:
+                    for c in row['changes']:
+                        pos=(f"明细第 {c['row']} 行 · 序号 {c.get('serial','')}" if 'row' in c else
+                             ('标题栏' if c['section']=='title' else '图框')+' · '+c['name'])
+                        addrow(grid,[row['file'],pos,c['old'],c['new'],row['output_name']])
+                    if not row['changes']:
+                        addrow(grid,[row['file'],'原样复制',row['old_number'],row['number'],row['output_name']])
+                grid.resizeColumnsToContents();b.addWidget(grid)
+            else:
+                preview=QPlainTextEdit();preview.setReadOnly(True);preview.setPlainText(display_plan(result));b.addWidget(preview)
             b.addLayout(line(label('任何原图变化均需要重新预览。'),None,button('取消',d.reject),button('确认执行',d.accept,True)))
             ok=d.exec();d.deleteLater()
             if ok:self.run(title,partial(fn,**args,preview_id=result['preview_id']),self.result)
@@ -460,9 +514,12 @@ class Window(QMainWindow):
             self.note.setText(f"已暂停，剩余 {r['remaining_prints']} 张。续跑时使用相同参数和输出目录。")
             return
         if not r.get('published'):
+            if r.get('problems'):return self.fail('未发布：'+'；'.join(map(str,r['problems'][:4]))+'。详见任务记录。')
             detail=r.get('message') or r.get('reason') or r.get('failure') or r.get('receipt') or [(x.get('file'),x.get('issues') or x.get('blocked')) for x in r.get('drawings',[]) if x.get('issues') or x.get('blocked')][:3]
             return self.fail(f"{r.get('state')}  {detail or ''}\n请查看任务记录。回执不明时请勿重复提交。")
         prefix='仅部分用量，请查看待核对页' if r.get('state')=='assembly_partial' else '已完成'
+        if r.get('state')=='renumber_verified':
+            prefix=f"已核验 {r['file_count']} 张，改号 {r['number_count']} 个，联动明细 {r['reference_count']} 行"
         warnings={'possible_clipping':'图形贴边，请核对是否裁切',
                   'small_content_or_large_margins':'图形偏小或留白较大',
                   'isolated_marks':'有孤立标记','frame_not_confirmed':'未确认图框'}
