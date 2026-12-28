@@ -50,6 +50,9 @@ def _node():
 
 
 def _excel(data, operation, cwd):
+    if os.environ.get('CAXA_DESKTOP_XLSX') == 'local':
+        from .local_excel import workbook
+        return workbook(data, operation)
     try:
         proc = subprocess.run([str(_node()), str(Path(__file__).with_name('report.mjs')), str(operation)],
                               input=data, capture_output=True, cwd=cwd, timeout=120,

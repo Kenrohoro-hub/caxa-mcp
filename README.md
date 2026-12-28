@@ -44,6 +44,20 @@
 
 > **当前开发源码**：MCP `2.0.0.dev0` / CRX `1.5`，仍为 `64` 个工具。项目目录、装配树、材料与重量汇总、分类交付等新功能尚未打包。下文 Windows 候选包仍是 `1.7.0.dev0`，其打印实测不能替代新版验收。详见[验收记录](native/README.md#当前进度与验收)。
 
+## Windows 单机版：CAXA 工程图纸助手
+
+直接双击完整运行目录中的 `CAXA工程图纸助手.exe`，打开或拖入 EXB 工程目录。无需 Agent、Codex、MCP 服务、Node 或 Office。单机版使用本地函数处理，不开放网络服务。旧版 MCP 压缩包不含这个程序。
+
+- **不启动图板**：查看已保存的单页图纸、几何定位、检查图号与装配引用、统计用量、导出 Excel、分类复制交付。
+- **连接 CAXA 2027 和 CRX 1.5**：编辑标题栏、图框与明细副本，批填阶段标记、Excel 回写、转版、按图幅打印与合订。详见[使用说明](packaging/desktop.md)。
+
+源码开发：在 Windows x64 项目根目录，用 Python 3.14 在 `build/desktop-env` 建立虚拟环境，安装 `requirements-desktop.txt` 后执行 `run-desktop.cmd`。构建独立目录需已有 `build/native-2027-candidate/CaxaNativeControl.crx`、官方 Python 3.14.11 x64 嵌入包、uv 和 PowerShell 7。构建依赖与日常使用分开：
+
+```powershell
+./packaging/build-desktop.ps1 -Destination build/desktop-local -PythonArchive build/python-3.14.11-embed-amd64.zip
+./build/desktop-local/runtime/python.exe -I -B -X utf8 packaging/verify-desktop.py '<CAXA_2027_ROOT>/Samples'
+```
+
 ## 📸 效果展示 (Showcase)
 
 以下全套 12 个机械零件图纸（A1 图幅 841×594 mm，含标准图框、国标标题栏、技术要求、45°剖面线、尺寸与公差标注）**由 CAXA-MCP 自动化绘制**（历史展示图）：

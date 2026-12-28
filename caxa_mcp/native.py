@@ -10,13 +10,11 @@ import pywintypes
 import win32api
 import win32file
 import win32pipe
-from mcp.server.fastmcp import FastMCP
 
 from . import exb_workflow
 from .plot_picker import print_blocker
 from .caxa_controller import CAXAController
 
-mcp = FastMCP("caxa-native")
 _ZERO = "0" * 32
 
 
@@ -97,7 +95,6 @@ def _exchange(pid, op, key, timeout=1.0, *, path: Path | None = None, fields: st
         h.Close()
 
 
-@mcp.tool()
 def caxa_native_status(request_id: str | None = None) -> dict:
     """Check the real CAXA process, CRX connection, or the receipt for a specific request."""
     key = _key(request_id) if request_id else _ZERO
@@ -164,7 +161,6 @@ def _same_path(actual, expected: Path) -> bool:
         return False
 
 
-@mcp.tool()
 def caxa_native_query(
     request_id: str | None = None, expected_path: str | None = None, expected_space: str | None = None,
 ) -> dict:
@@ -487,7 +483,6 @@ def open_exb(file_path: str, *, expected_pid: int | None = None) -> dict:
             **({} if success else {'error': receipt.get('reason', receipt['state'])})}
 
 
-@mcp.tool(name='caxa_native_verify_circles')
 def verify_current_circles(file_path: str, space_id: int) -> dict:
     """Compare the active page's path, name and every independent circle with an EXB disk snapshot.
 
@@ -573,6 +568,11 @@ def main():
         return 0 if result['state'] == 'circles_verified' else 1
     if sys.argv[1:]:
         raise SystemExit('Usage: run-native.cmd [--check | --verify-circles EXB_PATH SPACE_ID]')
+    from mcp.server.fastmcp import FastMCP
+    mcp = FastMCP("caxa-native")
+    mcp.add_tool(caxa_native_status)
+    mcp.add_tool(caxa_native_query)
+    mcp.add_tool(verify_current_circles, name='caxa_native_verify_circles')
     mcp.run(transport='stdio')
     return 0
 
