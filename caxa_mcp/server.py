@@ -20,6 +20,7 @@ if not __package__:
 
 from caxa_mcp import __version__, health, assembly, batch, bom_excel, delivery, design, drawing_set, engineering, geometry, dxf_workflow, exb_workflow, native, native_drawing, native_parts, part_series, papers, plot_pdf, plot_set, project_diff, reports, requirements, renumber, review, locator, sheets, templates, title_excel, version_convert
 from caxa_mcp.cad_engine import CADEngine
+from caxa_mcp import connection
 from caxa_mcp.caxa_controller import CAXAController, _desktop_operation
 
 # Initialize FastMCP Server
@@ -106,6 +107,7 @@ async def caxa_status(plot_output_folder: Optional[str] = None) -> dict[str, Any
     """
     Check CAXA CAD installation and process status on the host machine.
     Reports this service version, tool count, paths, dependencies and actual CRX capabilities. No launch.
+    连接异常先看 connection 的诊断与 next_action。plugin_not_connected 只表示管道未找到，不代表必须重载插件。
     仅查增量任务进度时传 plot_output_folder（目标目录绝对路径），只读断点及清单，
     不等待打印锁，不验证 PDF。pending 仅表示存在未完成记录，不可据此重发。
     可将当前页 request_id 作为 caxa_publish_plot_set 的 pause_after_request_id 请求页后暂停。
@@ -119,11 +121,12 @@ async def caxa_status(plot_output_folder: Optional[str] = None) -> dict[str, Any
 def caxa_launch(print_work_drawing: Optional[str] = None) -> Dict[str, Any]:
     """
     Launch CAXA CAD if not running, or bring its window to the foreground.
+    不指定工作图时等待启动中的 CRX，检查 native_ready 和 connection，窗口出现不等于插件就绪。
     可传已保存的 EXB 工作图绝对路径供打印前切换。仅通过已连接的 CRX 打开，不保存或关闭当前图。
     未连接时不重发；用 caxa_status 查看 print_session。不会更改自动加载设置。
     """
     if print_work_drawing is None:
-        return controller.launch()
+        return connection.after_launch(controller.launch(), native.caxa_native_status)
     path = Path(print_work_drawing)
     if not path.is_absolute() or path.suffix.lower() != '.exb' or not path.is_file():
         raise ValueError('请指定已保存的 EXB 工作图绝对路径。')

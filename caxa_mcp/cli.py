@@ -57,18 +57,23 @@ def run(controller, start_server, check):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     mode.add_argument("--check", action="store_true", help="Check MCP, optional dependencies, CAXA and CRX without launching anything.")
+    mode.add_argument("--diagnose", action="store_true", help="Print a redacted, read-only connection report.")
     mode.add_argument(
         "--config",
         choices=("generic", "codex", "vscode", "opencode"),
         help="Print a local MCP configuration snippet for the selected client.",
     )
     options = parser.parse_args()
-    if not options.check and options.config is None:
+    if not options.check and not options.diagnose and options.config is None:
         start_server()
         return 0
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if options.diagnose:
+        from .connection import redacted
+        print(json.dumps(redacted(asyncio.run(check())), ensure_ascii=False, indent=2))
+        return 0
     if options.check:
         status = asyncio.run(check())
         print(json.dumps(status, ensure_ascii=False, indent=2))

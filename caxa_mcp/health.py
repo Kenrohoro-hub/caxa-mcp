@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import winreg
 
-from . import __version__, delivery, plot_pdf, reports
+from . import __version__, connection, delivery, plot_pdf, reports
 
 
 def _info_component():
@@ -63,12 +63,11 @@ def _installation(root, tool_count):
 
 def status(host, crx, names):
     service, paths = _installation(Path(__file__).resolve().parents[1], len(names))
-    load_step, load_reason = 'load_crx', '请加载随包 CRX。'
-    if service['manifest_consistent'] is False:
+    diagnosis = connection.diagnose(crx, service['expected_crx'], service['crx_sha256'])
+    load_step, load_reason = diagnosis['next_action'], diagnosis['message']
+    if service['manifest_consistent'] is False and crx['state'] == 'plugin_not_connected':
         load_step, load_reason = 'check_package', '便携包清单或 CRX 文件不匹配，请核对完整解压目录，不要加载该文件。'
-    elif paths['candidate_crx']:
-        load_reason = '源码版未连接 CRX，可核对 candidate_crx 指向的本地候选模块。'
-    elif not paths['bundled_crx']:
+    elif diagnosis['state'] == 'plugin_not_detected' and not any(paths.values()):
         load_step, load_reason = 'locate_crx', '未找到配套 CRX，请检查候选构建或完整便携包。'
     packages = _packages()
     try:
@@ -87,11 +86,8 @@ def status(host, crx, names):
         if reader and not packages['ezexb']:
             reason = '缺少 ezexb 读取组件。'
         elif requirements:
-            if not crx.get('plugin_connected') or crx.get('state') != 'ready':
-                reason = {'host_not_running':'请先启动电子图板 2027。', 'plugin_not_connected':load_reason,
-                          'installation_not_found':'未找到电子图板，请检查 CAXA_PATH。',
-                          'host_not_unique_or_unverified':'未能唯一确认目标图板。',
-                          'unsupported_host_version':'原生功能需要电子图板 2027 x64。'}.get(crx['state'],crx['state'])
+            if diagnosis['state'] != 'ready':
+                reason = '原生功能需要电子图板 2027 x64。' if crx['state']=='unsupported_host_version' else load_reason
             elif not set(requirements).issubset(crx.get('capabilities', [])):
                 reason = '当前插件未声明所需能力，请检查 CRX 版本。'
         actions[action] = {'available': reason is None, 'reason': reason}
@@ -143,9 +139,9 @@ def status(host, crx, names):
         'print_document_unsaved':'switch_to_saved_work_drawing',
         'print_dialog_active':'resolve_dialog',
         'host_not_unique_or_unverified':'verify_host',
-    }.get(printing.get('code',crx['state']),'check_requirements')
+    }.get(printing.get('code',crx['state']),load_step if diagnosis['state']!='ready' else 'check_requirements')
     session = dict(next_action=step, reason=printing['reason'], **paths,
                    version_matches=crx.get('plugin_version')==service['expected_crx'] if crx.get('plugin_connected') else None)
-    return {**host, 'service': service, 'crx': crx, 'print_session':session, 'packages': packages, 'excel': excel, 'profile_pdf': pdf, 'plot_pdf': plot,
+    return {**host, 'service': service, 'crx': crx, 'connection': diagnosis, 'print_session':session, 'packages': packages, 'excel': excel, 'profile_pdf': pdf, 'plot_pdf': plot,
             'information_component': _info_component(), 'actions': actions,
             'scope': '仅检查运行环境及已连接插件声明的能力，不代表图纸通过校验或 Excel、PDF 已实际导出。'}

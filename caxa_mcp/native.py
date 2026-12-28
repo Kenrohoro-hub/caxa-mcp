@@ -40,7 +40,8 @@ def _host():
         return {**base, 'state': 'unsupported_host_version', 'file_major_version': major}
     pids, unverified = controller.matching_processes()
     if unverified or len(pids) > 1:
-        return {**base, 'state': 'host_not_unique_or_unverified', 'host_running': bool(pids) or None}
+        return {**base, 'state': 'host_not_unique_or_unverified', 'host_running': bool(pids) or None,
+                'matching_count': len(pids), 'has_unverified': unverified}
     return {**base, 'host_running': bool(pids), 'pid': pids[0] if pids else None,
             'state': 'host_found' if pids else 'host_not_running'}
 

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPush
     QCheckBox, QComboBox, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
     QAbstractItemView, QFileDialog, QDialog, QMessageBox, QPlainTextEdit, QSpinBox,
     QSplitter, QProgressBar, QTabWidget)
-from . import (__version__, drawing_set, assembly, batch, reports, review, preview_image, native,
+from . import (__version__, connection, drawing_set, assembly, batch, reports, review, preview_image, native,
                version_convert, plot_pdf, plot_set, delivery, sheets, title_excel, bom_excel)
 
 STYLE='''
@@ -199,21 +199,30 @@ class Window(QMainWindow):
 
     def detect(self):
         self.connected=False
-        def update(s):
-            self.connected=s.get('state')=='ready' and s.get('plugin_connected')
-            self.status.setText('本地模式   /   '+('CRX '+s.get('plugin_version','')+' 已连接' if self.connected else
-                {'host_not_running':'图板未启动','plugin_not_connected':'请加载 CRX','installation_not_found':'未安装图板'}.get(s['state'],s['state'])))
-        self.run('检测图板',native.caxa_native_status,update)
+        def inspect_connection():
+            s=native.caxa_native_status()
+            return s,connection.diagnose(s,digest=connection.local_digest())
+        self.run('检测图板',inspect_connection,self.connection_result)
+
+    def connection_result(self,pair):
+        s,diagnosis=pair
+        self.connected=diagnosis['state']=='ready'
+        self.status.setText('本地模式   /   '+('CRX '+s.get('plugin_version','')+' 已连接' if self.connected else diagnosis['message']))
+        self.log.appendPlainText('连接诊断：'+diagnosis['message']+'  ['+s['state']+']')
 
     def launch(self):
-        self.run('启动图板',lambda:native.CAXAController().launch(),lambda _:self.detect())
+        self.connected=False
+        def start():
+            result=connection.after_launch(native.CAXAController().launch(),native.caxa_native_status)
+            return result['crx'],result['connection']
+        self.run('启动图板并等待连接',start,self.connection_result)
 
     def module(self):
         root=Path(__file__).resolve().parents[1]
         folder=root/'crx' if (root/'runtime').exists() else root/'build/native-2027-candidate'
         if not (folder/'CaxaNativeControl.crx').is_file():return self.fail('未找到配套 CRX 1.5。')
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
-        self.note.setText('在 CAXA 文件 → 模块管理器 → 指定文件中加载 CaxaNativeControl.crx，再检测图板。')
+        self.note.setText('已定位配套插件目录。请先检测图板；已加载时不要重复加载。')
 
     def choose(self):
         path=QFileDialog.getExistingDirectory(self,'选择工程目录',self.path.text())
@@ -361,7 +370,7 @@ class Window(QMainWindow):
 
     def ready(self,selected=True,crx=False):
         if not self.root or (selected and not self.checked()):self.fail('请先扫描工程并勾选要处理的图纸。');return False
-        if crx and not self.connected:self.fail('请启动 CAXA 2027 并加载 CRX 1.5，然后点击“检测图板”。');return False
+        if crx and not self.connected:self.fail(self.status.text()+'\n请点击“检测图板”重新核对连接。');return False
         return True
 
     def plan(self,title,fn,args):

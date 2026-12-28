@@ -597,6 +597,10 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 先请 Agent “检查本次连接的版本、目录和可执行操作，不启动图板”。`caxa_status` 和 `--check` 共用检测，`service` 标明服务、运行环境和包内清单是否一致，`crx` 单独显示连接。`actions` 是环境条件，不是图纸验收。Excel 检查组件路径，未试写。信息处理组件注册不代表许可或能打开文件，未接入编辑。
 
+**开发源码的连接诊断**：先看 `connection.state`、`message` 和 `next_action`。`crx.state=plugin_not_connected` 只表示找不到通信管道。`host_blocked` 应先核对弹窗；`loaded_without_pipe` 表示已观察到已知模块但没有管道，不要重复加载。`caxa_launch()` 会短暂等待初始化，检查 `native_ready`，不要只看 `is_running`。它尚不会自动加载插件。
+
+在项目根目录执行 `python server.py --diagnose` 可只读输出脱敏摘要，不会启动图板或写文件。建议在异常发生时和恢复后各采集一次。完整 `--check` 包含本机路径和窗口标题，不宜直接外发。旧版 1.7 便携包不含此选项。
+
 | 任务 | 用法和边界 |
 | --- | --- |
 | 找到图页 | `caxa_list_exb_pages(file_path)` 返回页名、ID、比例、直接图元数量及 `file_revision`。后续页带同一版本。多页按唯一 `space_name` 选择，不改变原生编辑的单页限制。 |
