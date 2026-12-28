@@ -176,6 +176,12 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
         raise ValueError('必须给出绝对输出路径、原图版本及 .chd 标题栏。')
     batch._validate_name(out.name)
     raw=design._template(template,extension='.chd')
+    return _apply_title(path,data,rev,out,template,raw,space_name,field_map,preview_id,expected_defaults)
+
+
+def _apply_title(path,data,rev,out,template,raw,space_name,field_map,preview_id,expected_defaults,
+                 *, trial=None):
+    """The desktop batch receives verified trial bytes, never a published single file."""
     try:
         before,_=design._request(data,'inspect_title_copy')
         sheets._check_page(before,space_name)
@@ -206,7 +212,11 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
         defaults={k:v for k,v in new.items() if v and k not in preserved}
         if any(not sheets._writable_field(k) for k in defaults) or any(new[k] and new[k]!=v for k,v in preserved.items()):
             raise ValueError('模板含签审或与原值冲突。')
-        if defaults!=(expected_defaults or {}):
+        for aliases in drawing_set.TITLE_ALIASES.values():
+            populated=[k for k,v in {**defaults,**preserved}.items() if k.strip() in aliases and v.strip()]
+            if len(populated)>1:
+                raise ValueError('同类标题字段存在多个非空值，不能自动迁移：'+'、'.join(populated))
+        if trial is None and defaults!=(expected_defaults or {}):
             return dict(state='template_defaults_unconfirmed',published=False,defaults=defaults)
 
         expected=dict(before,title=[dict(f,value=preserved.get(f['name'],f['value'])) for f in after['title']])
@@ -234,6 +244,9 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
                   old_fields=list(old),new_fields=list(new),preserved=preserved,template_defaults=defaults,
                   definition_changed=before.get('title_layout')!=template_layout,
                   definition_revision=_stamp(template_layout))
+        if trial is not None:
+            trial.update(saved=saved,layout=template_layout)
+            return dict(plan,state='preview',published=False)
         def unchanged():
             batch._read_unchanged(path,rev)
             if design._template(template,extension='.chd')!=raw or out.parent.resolve(strict=True)!=out.parent:
@@ -250,30 +263,46 @@ def caxa_apply_title_template(file_path:str,output_path:str,template_path:str,sp
 
 
 def _text_changes(sheet,old,new,window):
+    return _note_changes(sheet,[(old,new)],window)
+
+
+def _writable_note(text):
+    lines=text.split(r'\P')
+    return sheets._writable_field(''.join(lines)) and all(
+        sheets._writable_field(line) for line in lines if line.strip())
+
+
+def _note_changes(sheet,rules,window,find_only=False):
+    replacements=dict(rules)
+    pattern=re.compile('|'.join(map(re.escape,replacements)))
     changes=[]
     for item in sheet['texts']:
         x,y,_=item['position']
         if window and not (window[0]<=x<=window[2] and window[1]<=y<=window[3]):
             continue
         text=item['text']
-        if old not in text:
-            continue
         if not window and not re.match(r'^技\s*术\s*要\s*求(?:[:：]|\\P|$)',text.strip()):
             continue
-        if (item['protected'] or not sheets._writable_field(text) or
+        lines=text.split(r'\P')
+        if not any(pattern.search(line) for line in lines):
+            continue
+        if find_only:
+            changes.append(dict(index=item['index'],position=item['position'],old=text))
+            continue
+        if (item['protected'] or not _writable_note(text) or
                 any(c in text.replace(r'\P','') for c in '\\%{}') or
                 any(ord(c)<32 for c in text)):
             raise ValueError('目标文字受保护、含签审信息或含无法保真的格式码。')
-        changed=r'\P'.join(line.replace(old,new) for line in text.split(r'\P'))
+        changed=r'\P'.join(pattern.sub(lambda m: replacements[m[0]],line) for line in lines)
         if changed==text:
             continue
-        if not sheets._writable_field(changed):
+        if not _writable_note(changed):
             raise ValueError('不允许写入签审文字。')
         if len(changed.encode('utf-16-le'))>2048 or text.count(r'\P')!=changed.count(r'\P'):
             raise ValueError('替换将改变换行或超出长度。')
         changes.append(dict(index=item['index'],position=item['position'],old=text,new=changed,
                             check_fit=len(changed)>len(text)))
-    if len(changes)>16:
+    if not find_only and len(changes)>16:
         raise ValueError('每张最多替换 16 个文字对象，请缩小范围。')
     return changes
 
@@ -298,42 +327,85 @@ def caxa_replace_notes(folder_path:str,output_folder:str,old_text:str,new_text:s
     默认仅匹配直接 Text 中以“技术要求：”开头的内容。指定 window=[左,下,右,上] 则按插入点选区内直接文字。
     不改块、属性、尺寸、签审或格式控制符。只发布命中副本，核对位置、字高、角度、宽度系数及换行；排版另核。
     """
-    if (not old_text.strip() or not new_text.strip() or old_text==new_text or
-            any(ord(c)<32 or c in '\\%{}' for c in old_text+new_text) or any(c in old_text+new_text for c in ('签字','签审','审核','批准'))):
-        raise ValueError('请提供两个不同的普通单行文本，不含签审或格式码。')
+    return _replace_note_rules(folder_path,output_folder,[(old_text,new_text)],files,window,recursive,preview_id)
+
+
+def _validate_notes(rules,window,find_only=False):
+    if not rules or len(dict(rules))!=len(rules):
+        raise ValueError('请填写规则，查找文字不能重复。')
+    for old,new in rules:
+        value=old if find_only else old+new
+        if (not old.strip() or (not find_only and (not new.strip() or old==new)) or
+                any(ord(c)<32 or c in '\\%{}' for c in value) or
+                any(c in value for c in ('签字','签审','审核','批准'))):
+            raise ValueError('请填写普通单行文字，不含签审或格式码。替换时新旧文字须非空且不同。')
     if window is not None and (len(window)!=4 or not all(-1e8<=v<=1e8 for v in window) or not (window[0]<window[2] and window[1]<window[3])):
         raise ValueError('无效选区。')
-    root,out=batch._folders(folder_path,output_folder)
+
+
+@batch._desktop_operation()
+def _replace_note_rules(folder_path,output_folder,rules,files,window,recursive,preview_id=None,*,find_only=False,
+                        diagnostics=None):
+    _validate_notes(rules,window,find_only)
+    if find_only:
+        root=Path(folder_path).resolve(strict=True)
+        out=None
+    else:
+        root,out=batch._folders(folder_path,output_folder)
     if files is not None and (not files or len(set(files))!=len(files)):
         raise ValueError('请选择不重复的相对路径。')
     selection=None if files is None else dict.fromkeys(files,{})
     paths=batch._selection(root,recursive,selection)
     rows,jobs,versions,skipped=[],{},{},[]
+    if diagnostics is not None:
+        diagnostics.update(skipped=skipped,errors=[])
     for name,(path,_) in paths.items():
+        if diagnostics is not None:
+            diagnostics['file']=name
         data=exb._read_bytes(path)
         versions[name]=exb._revision(data)
         try:
             sheet,_=design._request(data,'inspect_text_copy')
         except design._ReceiptError as e:
             return dict(e.result,file=name)
-        sheets._check_page(sheet,sheet['space_name'])
-        changes=_text_changes(sheet,old_text,new_text,window)
+        try:
+            sheets._check_page(sheet,sheet['space_name'])
+            changes=_note_changes(sheet,rules,window,find_only)
+            if changes and not find_only:
+                if any(r['output_name'].casefold()==path.name.casefold() for r in rows):
+                    raise ValueError('输出同名，请分批。')
+                payload=sheets._payload(sheet['space_name'],[f"{c['index']}\t{c['old']}\t{c['new']}" for c in changes])
+        except ValueError as exc:
+            if diagnostics is None or preview_id is not None:
+                raise
+            diagnostics['errors'].append(dict(file=name,message=str(exc)))
+            continue
         if not changes:
             skipped.append(name)
             continue
-        if any(r['output_name'].casefold()==path.name.casefold() for r in rows):
-            raise ValueError('输出同名，请分批。')
-        payload=sheets._payload(sheet['space_name'],[f"{c['index']}\t{c['old']}\t{c['new']}" for c in changes])
+        if find_only:
+            rows.append(dict(file=name,changes=changes))
+            continue
         rows.append(dict(file=name,output_name=path.name,source_revision=versions[name],changes=changes))
         jobs[name]=(path,sheet,payload)
+    if diagnostics is not None:
+        diagnostics.pop('file',None)
     def unchanged():
-        if batch._selection(root,recursive,selection)!=paths or out.parent.resolve(strict=True)!=out.parent:
+        if batch._selection(root,recursive,selection)!=paths or (out and out.parent.resolve(strict=True)!=out.parent):
             raise ValueError('文件范围或输出路径改变。')
         for name,(path,_) in paths.items():
             batch._read_unchanged(path,versions[name])
-    plan=dict(operation='replace_notes',folder_path=str(root),output_folder=str(out),window=window,drawings=rows,
-              old_text=old_text,new_text=new_text,skipped=skipped,source_revisions=versions)
     unchanged()
+    if diagnostics is not None and diagnostics['errors']:
+        return dict(state='notes_blocked',published=False,drawings=rows,**diagnostics)
+    if find_only:
+        return dict(state='searched',drawings=rows,skipped=skipped,published=False)
+    plan=dict(operation='replace_notes',folder_path=str(root),output_folder=str(out),window=window,drawings=rows,
+              skipped=skipped,source_revisions=versions)
+    if len(rules)==1:
+        plan.update(old_text=rules[0][0],new_text=rules[0][1])
+    else:
+        plan.update(rules=rules)
     if not rows:
         return dict(plan,state='no_matches',published=False)
     if preview_id is None:

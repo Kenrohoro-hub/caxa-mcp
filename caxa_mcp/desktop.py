@@ -163,6 +163,7 @@ class Window(QMainWindow):
         self.split.setSizes([400,235]);box.addWidget(self.split,1)
         self.tab('图纸详情',self.details);self.tab('标题栏',self.titles);self.tab('整套改号',self.numbering);self.tab('打印 PDF',self.printing)
         self.tab('版本转换与整理',self.convert);self.tab('统计与 Excel',self.export)
+        self.tab('工程工具',self.engineering)
         self.tab('插件维护',self.maintenance);self.tab('任务记录',self.history)
         self.bar=QProgressBar();self.bar.setTextVisible(False);self.bar.setFixedHeight(4);self.bar.setRange(0,1);box.addWidget(self.bar)
         self.note=label('本地处理   ·   不覆盖原图   ·   版本 '+__version__);box.addWidget(self.note)
@@ -227,6 +228,17 @@ class Window(QMainWindow):
         b.addLayout(line(QLabel('当前图纸'),button('明细分类统计',lambda:self.xlsx('统计')),None))
         b.addLayout(line(QLabel('勾选图纸'),button('导出标题填写表',lambda:self.xlsx('标题')),button('导出明细填写表',lambda:self.xlsx('明细')),button('导入标题表',lambda:self.import_book(False)),button('导入明细表',lambda:self.import_book(True)),None))
         b.addWidget(label('明细填写表和所有写回操作需要 CRX。导入标题表以表内文件为准，导入明细表须勾选与导出时相同的图纸。'));b.addStretch()
+
+    def engineering(self,b):
+        from .desktop_notes import open_notes
+        from .desktop_templates import open_templates
+        from .desktop_production import open_production
+        b.addLayout(line(button('技术要求批量编辑',partial(open_notes,self),True),
+                         button('图框与标题栏模板',partial(open_templates,self)),
+                         label('使用勾选的图纸，原生核对并另存。'),None))
+        b.addLayout(line(button('生产资料分类统计',partial(open_production,self)),
+                         label('按工程装配关系展开。总装图号与台数见“统计与 Excel”。'),None))
+        b.addStretch()
 
     def maintenance(self,b):
         self.maintenance_log=QPlainTextEdit()
@@ -349,6 +361,7 @@ class Window(QMainWindow):
         if not self.job:self.scan(e.mimeData().urls()[0].toLocalFile())
 
     def invalidate(self):
+        self.__dict__.pop('_notes_draft',None)
         self.pairs.clear();self.number_naming.setCurrentIndex(0)
         self.root=None;self.rows=[];self.grid.setRowCount(0);self.count_rows();self.number.clear();self.note.setText('请重新扫描工程。')
         self.stage.clear();self.role.setCurrentIndex(0);self.value.clear();self.sync.setChecked(False)
