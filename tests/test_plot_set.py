@@ -1,9 +1,14 @@
+import asyncio
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from caxa_mcp import native, plot_pdf, plot_set
 from tests.test_plot_pdf import paper
@@ -74,6 +79,83 @@ class PlotSetTests(TestCase):
         progress=plot_set.plot_progress(args['output_folder'])
         self.assertEqual((progress['state'],progress['page_count']),('manifest_found',3))
         self.assertFalse(progress['pdfs_verified'])
+
+    def test_second_mcp_client_requests_pause_without_waiting_for_printer(self):
+        output = self.root/'一'
+        args = dict(folder_path=str(self.src),output_folder=str(output))
+        original = native.sheet_copy.side_effect
+
+        async def request(key):
+            server = Path(__file__).resolve().parents[1]/'server.py'
+            endpoint = StdioServerParameters(command=sys.executable,args=['-B','-X','utf8',str(server)])
+            async with stdio_client(endpoint) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                status = await client.call_tool('caxa_status',{'plot_output_folder':str(output)})
+                self.assertFalse(status.isError)
+                pending = status.structuredContent['plot_progress']['pending']
+                self.assertEqual(pending,[dict(page=1,request_id=key)])
+                for folder, state in ((self.root, 'page_not_active'), (self.src, 'pause_requested')):
+                    response = await client.call_tool('caxa_publish_plot_set',
+                        dict(args,folder_path=str(folder),pause_after_request_id=key))
+                    self.assertFalse(response.isError, response.content[0].text[:300])
+                    result = response.structuredContent or json.loads(response.content[0].text)
+                    self.assertEqual(result['state'],state)
+
+        def during_print(data, **kw):
+            receipt, pdf = original(data, **kw)
+            if kw['design']=='plot_pdf_copy' and len(self.calls)==1:
+                asyncio.run(asyncio.wait_for(request(receipt['request_id']),timeout=25))
+            return receipt, pdf
+
+        native.sheet_copy.side_effect = during_print
+        paused = self.run_job()
+        self.assertEqual(paused['state'],'paused')
+        self.assertEqual((paused['completed_pages'],paused['remaining_prints'],paused['next_file']),(1,2,'X-2.exb'))
+        self.assertFalse(output.exists())
+        self.assertEqual(plot_set.plot_progress(str(output))['checkpoint_pages'],[1])
+        key = paused['pause_after_request_id']
+        stale = plot_set.caxa_publish_plot_set(**args,pause_after_request_id=key)
+        self.assertEqual(stale['state'],'page_not_active')
+        self.assertEqual(self.run_job()['state'],'batch_verified')
+        self.assertEqual(self.calls,[b'31',b'32',b'310'])
+
+    def test_pause_never_masks_unknown_driver_result_or_signals_next_page(self):
+        args=dict(folder_path=str(self.src),output_folder=str(self.root/'一'))
+        with self.assertRaises(ValueError):
+            plot_set.caxa_publish_plot_set(**args, pause_after_request_id=uuid4().hex, preview_id='x')
+        with self.assertRaises(ValueError):
+            plot_set.caxa_publish_plot_set(**args, pause_after_request_id='not-a-request')
+        self.assertFalse(self.calls)
+        self.fail = 'outcome_unknown'
+        original = native.sheet_copy.side_effect
+        def during_print(data, **kw):
+            receipt, pdf = original(data, **kw)
+            if receipt.get('state')=='outcome_unknown':
+                res=plot_set.caxa_publish_plot_set(**args,pause_after_request_id=receipt['request_id'])
+                self.assertEqual(res['state'],'pause_requested')
+            return receipt,pdf
+        native.sheet_copy.side_effect=during_print
+        failure = self.run_job()
+        self.assertEqual(failure['state'],'batch_failed')
+        key = failure['receipt']['request_id']
+        self.assertEqual(plot_set.plot_progress(args['output_folder'])['pending'],[dict(page=2,request_id=key)])
+        self.assertEqual(plot_set.caxa_publish_plot_set(**args,pause_after_request_id=key)['state'],'page_not_active')
+        self.assertEqual(self.calls,[b'31',b'32'])
+
+    def test_pause_on_last_page_defers_publication_without_reprinting(self):
+        args=dict(folder_path=str(self.src),output_folder=str(self.root/'一'))
+        original = native.sheet_copy.side_effect
+        def during_print(data, **kw):
+            receipt, pdf = original(data, **kw)
+            if kw['design']=='plot_pdf_copy' and len(self.calls)==3:
+                plot_set.caxa_publish_plot_set(**args,pause_after_request_id=receipt['request_id'])
+            return receipt,pdf
+        native.sheet_copy.side_effect=during_print
+        paused = self.run_job()
+        self.assertEqual((paused['state'],paused['next_file'],paused['remaining_prints']),('paused',None,0))
+        self.assertFalse((self.root/'一').exists())
+        self.assertTrue(self.run_job()['published'])
+        self.assertEqual(len(self.calls),3)
 
     def test_regroup_without_printing_both_directions(self):
         self.run_job()

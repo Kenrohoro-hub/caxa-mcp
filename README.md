@@ -634,6 +634,7 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 2. 如需切换工作图，调用 `caxa_launch(print_work_drawing="<已保存的 EXB 绝对路径>")`。仅在唯一图板和已连接 CRX 上切换，保留原图，不自动保存、关闭弹窗或更改自动加载设置。查看 `work_drawing_ready`，打印前再检查 `print_session`。
 3. 在 `caxa_publish_plot_set` 预览和执行中指定相同的 `max_prints`（1–128），限制本轮新打印页数。省略时一次执行到结束。返回 `paused` 时看 `printed_this_run`、`remaining_prints` 和 `next_file`。可停止在此处，下次使用原输出目录重新预览、确认，可调整额度。复用、恢复不占额度。仅 `batch_verified` 表示全套发布完成。
 4. 另一个客户端可用 `caxa_status(plot_output_folder="<输出目录绝对路径>")` 只读查询。`checkpoint_pages` 是已有断点的页码，不包含直接复用的旧版页面。`pending` 是未完成记录，不能据此重印。`manifest_found` 仅表示读到了交付清单，未重新验证 PDF。
+5. 要在当前页完成后暂停，用同一 Windows 会话的另一个客户端调用 `caxa_publish_plot_set`，只传原 `folder_path`、`output_folder` 和 `pause_after_request_id`，后者取自 `pending` 中正在打印那页的 `request_id`。`pause_requested` 仅表示已发信号，须看原任务是否返回 `paused`。`page_not_active` 表示该页已离开打印阶段、任务已结束或目录不符，不要按旧请求号重发。已提交的打印不会被强制取消。末页暂停后仍需重新预览并确认，复用已核验页完成合订交付。
 
 **上一版升级包**：[GitHub Release v1.6.0.dev0](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.6.0.dev0) 中的 `CAXA-MCP-Portable-Windows-x64-v1.6.0.dev0-CRX1.4-697c20a.zip`（CRX 1.4、64 个工具）及其校验文件仍可下载，不覆盖。
 
@@ -731,7 +732,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_export_titleblocks_excel` | 从已保存的 EXB 导出可编辑标题栏和图框表 | `folder_path`、`output_path`、`title_fields`、`frame_fields`、`files`、`recursive`、`source`、`expected_template_id` |
 | `caxa_import_titleblocks_excel` | 按原图核对表格差异，确认后只另存有变化的 EXB | `folder_path`、`workbook_path`、`output_folder`、`naming`、`recursive`、`preview_id` |
 | `caxa_batch_print_pdf` | [整图打印、按幅面归档和合订](#exb-批量打印-pdf) | `folder_path`、`output_folder`、`group_by_paper`、`recursive`、`files`、`paper_sizes`、`book_by_paper`、`book_name`、`preview_id` |
-| `caxa_publish_plot_set` | 增量打印、缺页补打、按幅面分册和总册，发布到新目录 | `folder_path`、`output_folder`、`previous_folder`、`files`、`order`、`book_by_paper`、`book_name`、`preview_id` |
+| `caxa_publish_plot_set` | 增量打印、缺页补打、按幅面分册、分批续打和页后暂停 | `folder_path`、`output_folder`、`previous_folder`、`files`、`order`、`book_by_paper`、`book_name`、`preview_id`、`max_prints`、`pause_after_request_id` |
 | `caxa_review_pdf` | 离线审查 PDF 页面、非空白、裁边和红绿叠图 | `file_path`、`compare_path`、`pages`、`ignore_regions`、`output_folder` |
 | `caxa_inspect_papers` | 读取已保存 EXB 的图页、图幅和横竖方向 | `file_path`、`file_revision`、`space_name` |
 | `caxa_search_projects` | 按标题栏、图号、图名或文件名搜索工程图 | `folders`、`query`、`recursive`、`source` |

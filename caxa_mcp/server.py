@@ -108,6 +108,7 @@ async def caxa_status(plot_output_folder: Optional[str] = None) -> dict[str, Any
     Reports this service version, tool count, paths, dependencies and actual CRX capabilities. No launch.
     仅查增量任务进度时传 plot_output_folder（目标目录绝对路径），只读断点及清单，
     不等待打印锁，不验证 PDF。pending 仅表示存在未完成记录，不可据此重发。
+    可将当前页 request_id 作为 caxa_publish_plot_set 的 pause_after_request_id 请求页后暂停。
     """
     if plot_output_folder is not None:
         return {'plot_progress': plot_set.plot_progress(plot_output_folder)}

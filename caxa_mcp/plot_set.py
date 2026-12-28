@@ -6,6 +6,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+import pywintypes
+import win32con
+import win32event
 from pydantic import StrictBool, StrictInt
 
 from . import batch, exb_workflow as exb, native, plot_pdf as plot
@@ -113,6 +116,48 @@ def _job_folder(output):
     return output.with_name('.caxa-plot-'+exb._revision(str(output).casefold().encode())[:24])
 
 
+def _pause_name(root, output, key):
+    # A new native request ID makes a delayed signal harmless on the next page or resumed run.
+    identity = [str(root).casefold(), str(output).casefold(), native._key(key)]
+    return 'Local\\CAXA-MCP-PlotPause-' + exb._revision(_data(identity))
+
+
+def _request_pause(folder_path, output_folder, request_id):
+    """Signal only a live page in this Windows session. Never wait on the desktop lock."""
+    key = native._key(request_id)
+    root = plot._folder(Path(folder_path).expanduser()).resolve(strict=True)
+    output = plot._folder(Path(output_folder).expanduser())
+    output = output.parent.resolve(strict=True) / output.name
+    try:
+        signal = win32event.OpenEvent(win32con.EVENT_MODIFY_STATE, False, _pause_name(root, output, key))
+    except pywintypes.error as exc:
+        if exc.winerror != 2:
+            raise
+        return dict(state='page_not_active', request_id=key, next_action='check_progress')
+    try:
+        win32event.SetEvent(signal)
+    finally:
+        signal.Close()
+    return dict(state='pause_requested', request_id=key, next_action='check_publisher_result')
+
+
+def _stage_active_page(root, output, marker, src, row, target):
+    signal = None
+
+    def before_plot(key):
+        nonlocal signal
+        signal = win32event.CreateEvent(None, True, False, _pause_name(root, output, key))
+        _write(marker, key.encode('ascii'))
+
+    try:
+        failure = plot._stage_page(src, row, target, before_plot=before_plot)
+        pause = signal is not None and win32event.WaitForSingleObject(signal, 0) == win32event.WAIT_OBJECT_0
+        return failure, pause
+    finally:
+        if signal is not None:
+            signal.Close()
+
+
 def plot_progress(output_folder):
     """Read a snapshot without acquiring the printer mutex or contacting the driver."""
     output = plot._folder(Path(output_folder).expanduser())
@@ -182,7 +227,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                           book_name: str | None = '全套图纸.pdf', changes_book: StrictBool = True,
                           order: Literal['natural','input','number','assembly'] = 'natural',
                           root_number: str | None = None, preview_id: str | None = None,
-                          max_prints: StrictInt | None = None) -> dict:
+                          max_prints: StrictInt | None = None, pause_after_request_id: str | None = None) -> dict:
     """增量打印并发布到全新目录。previous_folder 指向本工具前次完整结果；缺页补印，旧图册不覆盖。
 
     默认文件名自然排序、按幅面分组分册、总册和变更册。input 沿用 files 顺序；number 按原生图号；
@@ -190,7 +235,15 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
     中断后先原参数重新预览，复用已核验断点，回执未知只查询。需空闲的中文图板与配套 CRX。
     max_prints 限制本轮新打印页数，复用页不占额度。paused 表示已保留断点且未发布；
     继续时重新预览并确认，可调整额度。仅 batch_verified 表示全套交付完成。
+    另一个客户端可仅传相同的输入和输出目录及 pause_after_request_id（从状态 pending 取）。
+    只向当前页请求暂停，不会取消已提交的打印。pause_requested 不等于已暂停，以原调用结果为准。
     """
+    if pause_after_request_id is not None:
+        if (any(v is not None for v in (previous_folder, files, root_number, preview_id, max_prints))
+                or recursive or not group_by_paper or not book_by_paper or not changes_book
+                or book_name != '全套图纸.pdf' or order != 'natural'):
+            raise ValueError('请求暂停只传原输入目录、输出目录和 pause_after_request_id。')
+        return _request_pause(folder_path, output_folder, pause_after_request_id)
     if max_prints is not None and (type(max_prints) is not int or not 1 <= max_prints <= 128):
         raise ValueError('max_prints 应为 1 到 128 的整数。')
     root, output = batch._folders(folder_path,output_folder)
@@ -310,6 +363,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
             temp = Path(tmp).resolve(strict=True)
             printed = 0
             for i,row in enumerate(rows):
+                pause = False
                 target = temp/f'{i}.pdf'
                 if row['action']=='resume':
                     data = _read(job/target.name)
@@ -327,7 +381,7 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                     marker = job/f'{i}.pending'
                     if 'retry_unsubmitted' in row:
                         _remove_owned(marker,row['retry_unsubmitted'].encode('ascii'))
-                    failure = plot._stage_page(src,row,target,before_plot=lambda k:_write(marker,k.encode('ascii')))
+                    failure, pause = _stage_active_page(root,output,marker,src,row,target)
                     if failure:
                         if native.plot_not_submitted(failure['receipt']) and marker.is_file() and failure['receipt'].get('request_id'):
                             _remove_owned(marker,native._key(failure['receipt']['request_id']).encode('ascii'))
@@ -365,6 +419,13 @@ def caxa_publish_plot_set(folder_path: str, output_folder: str, previous_folder:
                         _release_native(row,original,data)
                     except (OSError,ValueError):
                         row['native_cleanup_pending']=row['request_id']
+                if pause:
+                    unchanged()
+                    return dict(plan,state='paused',published=False,completed_pages=i+1,
+                                printed_this_run=printed,remaining_prints=count-printed,
+                                pause_after_request_id=row['request_id'],
+                                next_file=rows[i+1]['file'] if i+1 < len(rows) else None,
+                                next_action='preview_again')
             plot._verify(temp,rows,books,runtime['executable'])
             for i,book in enumerate(books):
                 book['pdf_revision'] = exb._revision((temp/f'book-{i}.pdf').read_bytes())
