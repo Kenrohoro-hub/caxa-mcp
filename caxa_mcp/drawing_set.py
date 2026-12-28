@@ -277,7 +277,7 @@ def _field_issues(sheet, drawing, rules):
                        detail=f'{label}：{name}，期望「{expected}」，实际{found}')
 
 
-def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None):
+def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None, title_aliases=TITLE_ALIASES):
     inventory = _inventory(root, recursive)
     drawings, parts, snapshots = [], [], {}
     field_issues = []
@@ -301,7 +301,7 @@ def _scan(root, recursive, source, *, keep_sheets=False, field_rules=None):
             continue
         if keep_sheets:
             snapshots[d['file']] = sheet
-        title, ambiguous = _title(sheet)
+        title, ambiguous = _title(sheet, title_aliases)
         d.update(title, space_name=sheet['space_name'], table_count=len(sheet['tables']),
                  revision=sheet.get('file_revision', sheet['revision']))
         if sheet.get('reader_complete') is False:

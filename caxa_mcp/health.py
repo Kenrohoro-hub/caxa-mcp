@@ -84,6 +84,7 @@ def status(host, crx, names):
     add('clear_fields', 'inspect_copy', 'fill_copy', 'explicit_clear')
     add('clear_bom', 'inspect_copy', 'edit_bom_copy', 'explicit_clear')
     add('edit_bom_code', 'inspect_copy', 'edit_bom_copy', 'inspect_design_copy', 'audit_links_copy')
+    add('sync_bom_from_titles', 'inspect_copy', 'fill_copy', 'edit_bom_copy', 'inspect_design_copy', 'audit_links_copy')
     add('renumber_drawing_set', 'inspect_copy', 'fill_copy', 'edit_bom_copy', 'inspect_design_copy', 'audit_links_copy')
     add('edit_rows', 'inspect_design_copy', 'audit_links_copy', 'edit_rows_copy')
     add('create_native_exb', 'draw_copy')

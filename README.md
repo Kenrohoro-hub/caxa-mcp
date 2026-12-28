@@ -443,7 +443,26 @@ CRX 1.1 的 `draft_annotations` 在上面的 `entities` 中增加以下类型。
 
 在 `caxa_update_bom` 里设置 `allow_code_change=true` 并传入 `edits`，可按行改图号。清空名称、材料、备注或获准修改的图号时用 `clear:true` **代替** `new`，不能两者同时传。不清空数量、序号、计算列。改图号需 CRX 0.9 以上、可解析显示表和行关联，输出会额外复核全部原生行 ID、可见列及引线；不改其他图上未指定的内容。
 
-**同批改装配图和零件图。** 在 `caxa_batch_update_titleblocks` 的每张装配图下增加 `bom`，字段与 `caxa_update_bom` 的对应参数相同。每张最多 16 格明细，另可有 16 处标题栏或图框变更。以下图号映射必须来自实际需求，不按文件名推测，也不自动联动选区外的零件图：
+**从零件图联动装配明细（2.0 开发版）。** 对 Agent 说：“把端盖的图名改为试制端盖，并同步这套装配明细里的名称，保留序号、编号和引线。先列出差异和跳过项。” 使用 `caxa_batch_update_titleblocks`，只选需要核对的装配图和配套图，或省略 `files` 选择整目录。操作的是已保存的单页 EXB 副本，要求 CRX 支持明细编辑、表格显示核对和引线检查。
+
+```json
+{
+  "folder_path": "<WORKSPACE_ROOT>/原图",
+  "output_folder": "<WORKSPACE_ROOT>/联动副本",
+  "naming": "original",
+  "files": {
+    "装配.exb": {},
+    "端盖.exb": {"role_fields": {"name": "试制端盖"}}
+  },
+  "sync_bom_from_titles": ["name"]
+}
+```
+
+可以只联动 `material` 或同时指定 `["name","material"]`。不填 `role_fields` 时以现有标题栏为准。只有标题栏图号唯一匹配的明细行参与，文件名不是图号。核对 `bom_sync.matched_rows`、`skipped_counts` 和每个改动的 `title_source`、原值、新值。跳过的外购件、仅文件名匹配等行不改动。缺失或重复图号、来源字段为空或不唯一、待改列不可见时停止。不能同时手工传 `bom` 或修改图号。改号请用 `caxa_renumber_drawing_set`。
+
+原参数加 `preview_id` 执行。超过单次原生限制时按完整行拆分，全部暂存、重开并核对后才发布新目录。检查 `state="batch_verified"`、`bom_sync.references_verified=true` 以及改动过的装配图上的 `links_verified=true`。这些标记仅证明选区内的已匹配引用和受检字段，不表示整套工程已补齐。
+
+**同批手工改装配图和零件图。** 在 `caxa_batch_update_titleblocks` 的每张装配图下增加 `bom`，字段与 `caxa_update_bom` 的对应参数相同。每张最多 16 格明细，另可有 16 处标题栏或图框变更。以下图号映射必须来自实际需求，不按文件名推测，也不自动联动选区外的零件图：
 
 ```json
 {
@@ -724,7 +743,7 @@ claude mcp add --transport stdio --scope user caxa -- "$CaxaMcp"
 | `caxa_prepare_delivery` | [整套交付与轮廓合订](#整套交付与轮廓合订)：按规则整理 EXB、目录和清单，系列轮廓可选 DXF、PDF 与书签合订本 | `folder_path`、`output_folder`、`source`、`organize`、`required_fields`、`expected_title_fields`、`expected_frame_fields`、`block_issues`、`profile_formats`、`preview_id` |
 | `caxa_renumber_drawing_set` | [整套联动改图号](#整套图号联动修改)，含图框、装配明细编号、目录和可选整图 PDF | `folder_path`、`output_folder`、`number_map` 或 `old_prefix` + `new_prefix`、`recursive`、`naming`、`include_catalog`、`include_pdf`、`preview_id` |
 | `caxa_check_drawing_set` | 按标题栏、图框和明细核对一组已保存的 EXB，按需另存 Excel | `folder_path`、`expected_title_fields`、`expected_frame_fields`、`recursive`、`output_path`、`source`、`offset`、`limit`、`revision` |
-| `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，核对后整批另存 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`role_fields`、`aliases`、`stage_mark`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
+| `caxa_batch_update_titleblocks` | 逐图填写或清空标题栏、图框和明细，可从零件图联动装配明细 | `folder_path`、`output_folder`、`files`（可含 `bom`）、`sync_bom_from_titles`、`role_fields`、`aliases`、`stage_mark`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`naming`、`recursive`、`source`、`preview_id` |
 | `caxa_batch_convert_exb_version` | 通过官方 CRX 批量另存 EXB 到指定支持版本 | `folder_path`、`output_folder`、`target_version`、`files`、`recursive`、`preview_id` |
 | `caxa_update_titleblock` | 预览并核验填写后的新 EXB | `file_path`、`space_name`、`output_path`、`title_fields`、`frame_fields`、`clear_title_fields`、`clear_frame_fields`、`preview_id` |
 | `caxa_inspect_native_design` | 读取磁盘 EXB 的直接圆、图框线范围、数据行及可选序号关联 | `file_path`、`include_links`、`file_revision`、`offset`、`limit` |

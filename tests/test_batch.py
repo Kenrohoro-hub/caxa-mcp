@@ -49,6 +49,138 @@ class BatchFixture(TestCase):
         return sheet, data+b'-saved'
 
 
+class TitleToBomTests(BatchFixture):
+    def setUp(self):
+        super().setUp()
+        import json
+        from tests.test_renumber import sheet
+        self.part = sheet('B-01')
+        self.part['title'][0]['name'] = '公司图号'
+        self.part['title'].append(dict(name='材料', value='45'))
+        self.asm = sheet('A-01', 'B-01', 'GB/T 123', 'B', 'B-01')
+        self.asm['bom']['headers'].append('材料')
+        for r in self.asm['bom']['rows']:
+            r.extend(['旧材料'])
+        self.asm['bom']['rows'][-1][4] = '外购'
+        self.args.update(frame_fields=None, naming='original', aliases={'number':['公司图号']},
+                         sync_bom_from_titles=['name','material'])
+        self.store()
+        self.identity = (self.asm['bom']['headers'], ['links'], [1,2,3,4])
+        mock = patch('caxa_mcp.design.bom_identity',return_value=self.identity)
+        self.links = mock.start()
+        self.addCleanup(mock.stop)
+
+        def crx(data, fields=None, **kwargs):
+            doc = json.loads(data)
+            if fields is None:
+                return doc, None
+            self.assertFalse(self.out.exists())
+            lines = fields.splitlines()[1:]
+            self.writes.append(len(lines))
+            for line in lines:
+                if kwargs.get('bom'):
+                    n, key, serial, col, old, new = line.split('\t')
+                    self.assertIn(col, ('名称','材料'))
+                    table = doc['bom']
+                    row = table['rows'][int(n)-1]
+                    index = table['headers'].index(col)
+                    self.assertEqual((key, serial, old), ('序号', row[0], row[index]))
+                    row[index] = new
+                else:
+                    _, name, new = line.split('\t')
+                    next(f for f in doc['title'] if f['name']==name)['value'] = new
+            return doc, json.dumps(doc).encode()
+        self.crx_mock.side_effect = crx
+
+    def store(self):
+        from tests.test_renumber import encode
+        (self.root/'A.exb').write_bytes(encode(self.asm))
+        (self.root/'B.exb').write_bytes(encode(self.part))
+
+    def sync(self, **opts):
+        return batch.caxa_batch_update_titleblocks(**{**self.args, **opts})
+
+    def test_final_titles_propagate_without_editing_code_serial_or_external_rows(self):
+        import json
+        args = dict(files={'A.exb':{},'B.exb':{'role_fields':{'name':'轴套'}}})
+        plan = self.sync(**args)
+        self.assertFalse(self.writes or self.out.exists())
+        self.assertEqual(plan['bom_sync'],dict(roles=['name','material'],matched_rows=1,
+                         skipped_counts={'standard':1,'filename_only':1,'external':1},changed_cells=2))
+        self.assertEqual([c['title_source'] for c in plan['drawings'][0]['changes']],['B.exb']*2)
+        result = self.sync(**args, preview_id=plan['preview_id'])
+        self.assertEqual(result['state'],'batch_verified',result)
+        self.assertTrue(result['bom_sync']['references_verified'])
+        self.assertTrue(result['drawings'][0]['links_verified'])
+        out = json.loads((self.out/'A.exb').read_bytes())['bom']['rows']
+        self.assertEqual(out[0],['$1','B-01','轴套','1','A-1','45'])
+        self.assertEqual(out[1:],self.asm['bom']['rows'][1:])
+        self.assertEqual(json.loads((self.root/'A.exb').read_bytes()),self.asm)
+        self.assertEqual(json.loads((self.root/'B.exb').read_bytes()),self.part)
+
+    def test_repeated_references_split_without_splitting_a_row(self):
+        from tests.test_renumber import sheet
+        self.asm = sheet('A-01', *(['B-01']*9))
+        self.asm['bom']['headers'].append('材料')
+        for r in self.asm['bom']['rows']:
+            r[2] = '旧图名'
+            r.append('')
+        self.store()
+        plan = self.sync()
+        self.assertEqual(plan['bom_sync']['changed_cells'],18)
+        self.assertEqual(self.sync(preview_id=plan['preview_id'])['state'],'batch_verified')
+        self.assertEqual(self.writes,[16,2])
+
+    def test_reject_stale_titles_and_incompatible_requests(self):
+        plan = self.sync()
+        self.part['title'][-1]['value'] = 'Q235'
+        self.store()
+        for opts in (dict(preview_id=plan['preview_id']), dict(source='offline'),
+                     dict(files={'A.exb':{'bom':{}}}),dict(sync_bom_from_titles=['serial']),
+                     dict(sync_bom_from_titles=['material','material'])):
+            with self.assertRaises(ValueError):
+                self.sync(**opts)
+        self.assertIn('不能同时改号',self.sync(role_fields={'number':'B'})['reason'])
+        self.assertFalse(self.writes or self.out.exists())
+
+    def test_refuse_hidden_columns_and_ambiguous_or_empty_sources(self):
+        self.links.return_value = (['编 号','序号'],[],[])
+        self.assertIn('可见',self.sync()['reason'])
+        self.links.return_value = self.identity
+        self.part['title'].append(dict(name='材质',value='45'))
+        self.store()
+        self.assertIn('不唯一',self.sync()['reason'])
+        self.part['title'].pop()
+        self.part['title'][-1]['value']=''
+        self.store()
+        self.assertIn('为空',self.sync()['reason'])
+        self.part['title'][-1]['value']=' 45'
+        self.store()
+        self.assertIn('首尾空白',self.sync()['reason'])
+        self.assertFalse(self.writes or self.out.exists())
+
+    def test_recheck_even_unchanged_part_in_staging(self):
+        plan = self.sync()
+        original = self.crx_mock.side_effect
+        def drift(data, fields=None, **kwargs):
+            sheet, saved = original(data, fields, **kwargs)
+            if self.writes and sheet['title'][0]['value'] == 'B-01':
+                sheet['title'][-1]['value'] = '错误材料'
+            return sheet, saved
+        self.crx_mock.side_effect = drift
+        result = self.sync(preview_id=plan['preview_id'])
+        self.assertEqual(result['state'],'batch_failed')
+        self.assertIn('title',result['reason'])
+        self.assertFalse(self.out.exists())
+
+    def test_changed_leaders_stop_publication(self):
+        plan = self.sync()
+        self.links.side_effect = [self.identity, (self.identity[0], ['different'], [1,2,3,4])]
+        result = self.sync(preview_id=plan['preview_id'])
+        self.assertEqual(result['state'],'batch_failed')
+        self.assertFalse(self.out.exists())
+
+
 class BatchTests(BatchFixture):
     def run_batch(self, **args):
         return batch.caxa_batch_update_titleblocks(**{**self.args, **args})

@@ -113,8 +113,8 @@ def _steps(sheet, old, mapping, edits):
     return steps
 
 
-def _verify_set(stage, rows, jobs, scan):
-    actual = drawing_set._scan(stage, False, 'native_file', keep_sheets=True)
+def _verify_set(stage, rows, jobs, scan, *, title_aliases=drawing_set.TITLE_ALIASES):
+    actual = drawing_set._scan(stage, False, 'native_file', keep_sheets=True, title_aliases=title_aliases)
     if not actual['scan_complete']:
         return {**actual, 'phase': 'verify_set'}
     outputs = {r['file']: r['output_name'] for r in rows}

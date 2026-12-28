@@ -1,6 +1,6 @@
 """Read one EXB sheet, preserving the distinction between display caches and live CRX data."""
 from bisect import bisect_right
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from decimal import Decimal, localcontext
 import hashlib
 import json
@@ -506,6 +506,27 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False, allow_
     if len(changes) > 16:
         raise ValueError('At most 16 cells including calculated weights per CRX request.')
     return changes, _payload(space_name, lines)
+
+
+def _bom_steps(raw, edits, *, recalculate_weights=False):
+    """Split at CRX cell/byte limits without separating cells from one native row."""
+    grouped = defaultdict(list)
+    for edit in edits:
+        grouped[edit['row']].append(edit)
+    pending = []
+    for group in grouped.values():
+        try:
+            step = _bom_request(raw, raw['space_name'], pending + group, recalculate_weights=recalculate_weights)
+        except ValueError:
+            if not pending:
+                raise
+            yield previous
+            pending = []
+            step = _bom_request(raw, raw['space_name'], group, recalculate_weights=recalculate_weights)
+        pending.extend(group)
+        previous = step
+    if pending:
+        yield previous
 
 
 def _fill_verified(data, before, changes, payload):

@@ -168,25 +168,9 @@ def _write(data, before, changes, groups):
 
 
 def _groups(raw, edits, fields):
-    # Keep the quantity, unit and derived total of one row in the same native transaction.
-    pending = []
-    grouped = defaultdict(list)
-    for edit in edits:
-        grouped[edit['row']].append(edit)
-    space = raw['space_name']
-    for group in grouped.values():
-        try:
-            sheets._bom_request(raw, space, pending + group, recalculate_weights=True)
-        except ValueError:
-            if not pending:
-                raise
-            yield sheets._bom_request(raw, space, pending, recalculate_weights=True)
-            pending = []
-        pending += group
-    if pending:
-        yield sheets._bom_request(raw, space, pending, recalculate_weights=True)
+    yield from sheets._bom_steps(raw, edits, recalculate_weights=True)
     if fields:
-        changes, payload = sheets._field_request(raw, space, fields, None)
+        changes, payload = sheets._field_request(raw, raw['space_name'], fields, None)
         if changes:
             yield changes, payload
 
