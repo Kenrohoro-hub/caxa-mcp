@@ -460,7 +460,7 @@ _DECIMAL = re.compile(r'[0-9]{1,15}(?:\.[0-9]{1,8})?')
 
 
 def _weight_columns(headers):
-    names = [(h or '').strip().casefold() for h in headers]
+    names = [_header_key(h) for h in headers]
     unit = [i for i, h in enumerate(names) if h in {a for a, _ in _WEIGHT_PAIRS}]
     total = [i for i, h in enumerate(names) if h in {b for _, b in _WEIGHT_PAIRS}]
     if len(unit) == len(total) == 1 and (names[unit[0]], names[total[0]]) in _WEIGHT_PAIRS:
@@ -541,7 +541,7 @@ def _bom_request(before, space_name, edits, *, recalculate_weights=False, allow_
             if (not _DECIMAL.fullmatch(new) or Decimal(new) <= 0
                     or (old or role == 'quantity') and not _DECIMAL.fullmatch(old)):
                 raise ValueError('Quantity or unit weight requires a positive decimal string and numeric old value.')
-            if any(re.search(r'总计|合计|总重|总质|总价|金额|total', h or '', re.I) and (v is None or v.strip())
+            if any(re.search(r'总计|合计|总重|总质|总价|金额|total', _header_key(h)) and (v is None or v.strip())
                    and not (weights and i == weights[1]) for i, (h, v) in enumerate(zip(headers, row))):
                 raise ValueError('Row has a dependent total. Quantity change would require recalculation.')
             if weights:

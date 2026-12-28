@@ -85,7 +85,47 @@ def _references(scan, mapping, prefix):
     return edits, problems
 
 
-def _steps(sheet, old, mapping, edits):
+def _linked_fields(scan, name, sheet, updates):
+    """Use the original reference graph, before any code changes."""
+    edits = []
+    active = {d['number'].casefold() for d in scan['drawings'] if d.get('number')
+              and any(k.strip() in drawing_set.TITLE_ALIASES[role] for k in updates.get(d['file'], {})
+                      for role in ('name','material'))}
+    for part in scan['parts']:
+        if part['file'] != name:
+            continue
+        if part['match'] != 'matched':
+            if ((part.get('code') or '').strip().casefold() in active
+                    or active and part['match'] in ('origin_conflict','row_unresolved','self_reference')):
+                raise ValueError(f"第 {part['row']} 行引用无法唯一核实，不能联动。")
+            continue
+        target, = part['candidates']
+        fields = updates.get(target, {})
+        if not fields:
+            continue
+        table = sheet['bom']
+        cols, ambiguous = sheets._columns(table['headers'], table['rows'])
+        row = table['rows'][part['row']-1]
+        source = scan['snapshots'][target]['title'][0]['fields']
+        for role in ('name', 'material'):
+            aliases = drawing_set.TITLE_ALIASES[role]
+            keys = [k for k in fields if k.strip() in aliases]
+            if not keys:
+                continue
+            if (ambiguous or not {'serial','code',role} <= cols.keys()
+                    or sum((f['name'] or '').strip() in aliases for f in source) != 1
+                    or row[cols['code']] != part['code']):
+                raise ValueError(f"第 {part['row']} 行字段不明确，不能联动。")
+            value = fields[keys[0]]
+            if not value or value != value.strip():
+                raise ValueError('不能用空值或带首尾空格的值联动明细。')
+            if row[cols[role]] != value:
+                edits.append(dict(row=part['row'], serial=row[cols['serial']],
+                                  column=table['headers'][cols[role]], old=row[cols[role]], new=value))
+    return edits
+
+
+def _steps(sheet, old, mapping, edits, fields=None):
     space = sheet['space_name']
     sheets._check_page(sheet, space)
     aliases = drawing_set.TITLE_ALIASES['number']
@@ -104,10 +144,19 @@ def _steps(sheet, old, mapping, edits):
     elif sheet['callouts']:
         raise ValueError('存在序号对象，但没有可核对的明细表。')
     steps = []
-    if old in mapping:
-        new = mapping[old]
-        mirror = {frame[0]['name']: new} if frame and frame[0]['value'] == old else {}
-        steps.append(sheets._field_request(sheet, space, {title[0]['name']: new}, mirror))
+    if old in mapping or fields:
+        patch = dict(fields or {})
+        if any(k.strip() in aliases for k in patch):
+            raise ValueError('图号只能通过整套映射修改。')
+        clear = [key for key, value in patch.items() if value == '']
+        for key in clear:
+            del patch[key]
+        mirror = {}
+        if old in mapping:
+            patch[title[0]['name']] = mapping[old]
+            if frame and frame[0]['value'] == old:
+                mirror[frame[0]['name']] = mapping[old]
+        steps.append(sheets._field_request(sheet, space, patch, mirror, clear))
     # Independent cells, original row order. Each CRX save is private until the entire set passes.
     for start in range(0, len(edits), 16):
         steps.append(sheets._bom_request(sheet, space, edits[start:start+16], allow_code_change=True))
@@ -182,6 +231,13 @@ def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
     resume=true 在确认后保存 EXB 断点。中断后用原参数重新预览和确认，复用已核验副本。
     源图或参数改变时须重新预览并另选输出目录。可选 PDF 仍使用现有打印回执保护。
     """
+    return _run_renumber(folder_path, output_folder, number_map, old_prefix, new_prefix,
+                         recursive, naming, include_catalog, include_pdf, preview_id, resume)
+
+
+def _run_renumber(folder_path, output_folder, number_map, old_prefix=None, new_prefix=None,
+                  recursive=False, naming='original', include_catalog=True, include_pdf=False,
+                  preview_id=None, resume=False, *, title_updates=None, sync=False, revisions=None):
     root, output = batch._folders(folder_path, output_folder)
     if naming not in ('original', 'number', 'number_name'):
         raise ValueError('请选择 original、number 或 number_name。')
@@ -190,6 +246,11 @@ def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
     scan = drawing_set._scan(root, recursive, 'native_file', keep_sheets=True)
     if not scan['scan_complete']:
         return {**scan, 'phase': 'inspect'}
+    if revisions is not None and revisions != {d['file']:d['revision'] for d in scan['drawings']}:
+        raise ValueError('整套改号必须包含所有图纸，且源图未变化。请重新扫描并全部勾选。')
+    updates = title_updates or {}
+    if set(updates) - set(scan['snapshots']):
+        raise ValueError('改号清单中有未知文件。')
     mapping, problems = _mapping(scan['drawings'], number_map, old_prefix, new_prefix)
     edits, issues = _references(scan, mapping, old_prefix)
     rows, jobs, names = [], {}, defaultdict(list)
@@ -206,7 +267,15 @@ def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
             continue
         try:
             before = _native_sheet(scan['snapshots'][name])
-            steps = _steps(before, old, mapping, edits[name])
+            fields = updates.get(name)
+            steps = _steps(before, old, mapping, edits[name], fields)
+            for role in ('name','material'):
+                values = [v for k,v in (fields or {}).items() if k.strip() in drawing_set.TITLE_ALIASES[role]]
+                if values:
+                    row[role] = values[0]
+            if sync:
+                linked = _linked_fields(scan, name, before, updates)
+                steps.extend(sheets._bom_steps(before, linked))
             row['changes'] = [c for part, _ in steps for c in part]
             row['output_name'] = batch._filename(path.name, row, False, naming)
             names[row['output_name'].casefold()].append(row)
@@ -214,6 +283,8 @@ def caxa_renumber_drawing_set(folder_path: str, output_folder: str,
             identity, failure = sheets._code_identity(data, before, row['changes'], check_table=bool(steps))
             if failure:
                 return {**failure, 'file': name, 'published': False}
+            if sync and linked and (identity is None or any(e['column'] not in identity[0] for e in linked)):
+                raise ValueError('无法确认明细列在图面上可见。')
             if include_pdf:
                 receipt, _ = native.sheet_copy(data, design='inspect_paper_copy')
                 if receipt['state'] != 'sheet_read':

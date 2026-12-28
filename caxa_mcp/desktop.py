@@ -173,16 +173,21 @@ class Window(QMainWindow):
         page=QWidget();layout=QVBoxLayout(page);build(layout);self.tabs.addTab(page,name)
 
     def details(self,b):
+        from .desktop_tree import open_tree
+        from .desktop_bom import open_bom
         self.focus=label('选择一行查看图纸，勾选决定批量范围。','heading');b.addWidget(self.focus)
         b.addLayout(line(button('查看标题栏及明细',self.inspect,True),button('原生编辑副本',self.edit_sheet),button('几何预览',self.preview_image),button('在目录中查看',self.reveal),None,button('启动图板',self.launch),button('定位插件',self.module)))
-        b.addWidget(label('双击表格行可查看当前图。几何预览仅绘制直接直线、圆弧和圆，不代替整图。离线只读已保存的显示缓存。'));b.addStretch()
+        b.addLayout(line(button('装配关系树',partial(open_tree,self)),button('明细表管理器',partial(open_bom,self)),
+                         label('关系树按工程展开；明细编辑只针对高亮图纸。几何预览不代替整图。'),None));b.addStretch()
 
     def titles(self,b):
+        from .desktop_titles import open_titles
         self.stage=QLineEdit();self.stage.setPlaceholderText('例如 SD');self.stage.setMaxLength(3)
         self.role=combo(['不修改其他字段','图名','材料','单位名称','图框登记','图号（单张）']);self.value=QLineEdit();self.value.setPlaceholderText('新值，空白不覆盖')
         self.sync=QCheckBox('只填写当前高亮零件图，并按图号同步勾选的装配明细')
         b.addLayout(line(QLabel('阶段标记'),self.stage,QLabel('填写字段'),self.role,self.value));b.addWidget(self.sync)
-        b.addLayout(line(label('仅处理勾选项。图号不是序号。原生修改只另存副本。'),None,button('预览批量填写',self.fill,True)));b.addStretch()
+        b.addLayout(line(button('批量编辑表格 / Excel 对照',partial(open_titles,self),True),
+                         label('表格独立读取勾选图纸，不使用上方填写值。'),None,button('预览批量填写',self.fill)));b.addStretch()
 
     def numbering(self,b):
         b.addWidget(label('按标题栏图号匹配，联动图框和装配明细编号，不改序号。整个工程另存，包含未勾选的图纸。'))
@@ -487,15 +492,29 @@ class Window(QMainWindow):
         def confirm(result):
             if result.get('state')!='preview' or not result.get('preview_id'):return self.result(result)
             d=QDialog(self);d.setWindowTitle(title+' · 核对后另存');d.resize(880,580);b=QVBoxLayout(d)
-            b.addWidget(label(f"{title}   /   {len(result.get('drawings',[]))} 张    ·    {args.get('output_folder') or result.get('output_folder','')}",'heading'))
-            if result.get('operation')=='renumber_drawing_set':
+            target=args.get('output_folder') or result.get('output_folder') or result.get('output_path','')
+            count=len(result['drawings']) if 'drawings' in result else 1
+            b.addWidget(label(f"{title}   /   {count} 张    ·    {target}",'heading'))
+            if result.get('operation')=='edit_rows_copy':
+                change=result['change']
+                action={'insert':'插入行（不创建引线）','delete':'删除行并重建普通二维表','sort':'调整行顺序'}[change['action']]
+                b.addWidget(label(f"{action} · 已核对 {change['verified_callouts']} 条引线"))
+                grid=table(['行位置','原序号','新序号'])
+                old,new=change['old_order'],change['new_order']
+                for i in range(max(len(old),len(new))):
+                    addrow(grid,[i+1,old[i] if i<len(old) else '',new[i] if i<len(new) else ''])
+                b.addWidget(grid)
+                values=change.get('new') or change.get('old')
+                if values:b.addWidget(label('  ·  '.join(f'{k}：{v}' for k,v in values.items())))
+            elif result.get('operation')=='renumber_drawing_set':
                 b.addWidget(label(f"整套另存（不限勾选） · 改号 {result['number_count']} 个 · 改动 {result['changed_file_count']} 张 · 联动明细 {result['reference_count']} 行 · 已完成 {result.get('completed_files',0)} 张"))
-                grid=table(['原文件','位置','原图号','新图号','副本文件'])
+                grid=table(['原文件','位置','旧值','新值','副本文件'])
                 for row in result['drawings']:
                     for c in row['changes']:
                         pos=(f"明细第 {c['row']} 行 · 序号 {c.get('serial','')}" if 'row' in c else
                              ('标题栏' if c['section']=='title' else '图框')+' · '+c['name'])
-                        addrow(grid,[row['file'],pos,c['old'],c['new'],row['output_name']])
+                        if 'row' in c:pos+=' · '+c['column']
+                        addrow(grid,[row['file'],pos,c['old'],c['new'] or '［清空］',row['output_name']])
                     if not row['changes']:
                         addrow(grid,[row['file'],'原样复制',row['old_number'],row['number'],row['output_name']])
                 grid.resizeColumnsToContents();b.addWidget(grid)
