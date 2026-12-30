@@ -1,4 +1,4 @@
-# CAXA-MCP: CAXA CAD 电子图板大模型自动化绘图服务
+# CAXA-MCP ｜工程图纸助手与 MCP 服务
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
@@ -9,17 +9,27 @@
 </p>
 
 <p align="center">
-  <b>面向国产工业 CAD 软件「数码大方 CAXA CAD 电子图板」的 Model Context Protocol (MCP) 服务端。</b><br>
-  让 AI Agent 通过统一的 MCP 工具入口完成机械制图、参数化建模与工程图纸自动化处理。
+  <b>在 Windows 上批量处理 CAXA 工程图纸。</b><br>
+  用桌面助手直接操作，或让 Agent 通过 MCP 调用。两种入口共用图纸处理与核验逻辑。
 </p>
 
 ---
 
 ## 项目简介 / Overview
 
-**CAXA-MCP** 是一个 Windows 优先的 MCP 服务端，把离线 DXF/EXB 解析、CAXA CAD 2027 官方 CRX 控制、工程审查和 PDF 交付流程统一到一个 Agent 可调用的工具集里。它不是独立 CAD 软件，也不会伪造 EXB 版本或把改名扩展名当成格式转换。
+**CAXA-MCP** 可以把 Excel 对照表中的新图号和图名同步到零件图与装配明细，按装配层级统计多台设备的用量，再按图幅输出 PDF。修改 EXB 前先预览，确认后另存副本并重读核对。**图号对应编号或代号，不是装配序号。**
 
-**CAXA-MCP** is a Windows-first Model Context Protocol server for CAXA CAD. It combines offline DXF/EXB inspection, official CAXA CAD 2027 CRX workflows, engineering checks, BOM/assembly analysis, and verified PDF delivery behind one Agent-facing interface. It is an automation bridge, not a standalone CAD editor.
+**CAXA-MCP** is a Windows desktop assistant and MCP server for engineering drawings. The desktop app runs without an AI agent. Native EXB edits, version conversion and full-sheet printing require CAXA CAD 2027 and the matching CRX plug-in.
+
+### 从哪里开始
+
+| 使用场景 | 入口 | 版本与依赖 |
+| --- | --- | --- |
+| 直接操作图纸，不使用 AI | [桌面版使用指南](packaging/desktop.md) · [从源码运行](#从源码运行桌面版) | 单机版在 `main` 源码中，不需要 Agent、MCP 服务或 Office |
+| 通过 Codex、AGY 等客户端调用 | [客户端配置](#接入客户端) · [AGY 命令行](packaging/README.md#使用-agy-命令行接入) | 当前源码 `2.0.0.dev0`，64 个 MCP 工具，配套 CRX 1.6 |
+| 使用现有 Windows 下载包 | [v1.7.0.dev0 预发布版](https://github.com/Kenrohoro-hub/caxa-mcp/releases/tag/v1.7.0.dev0) | 旧版 MCP 便携包，配套 CRX 1.5，**不含桌面助手和新版维护工具** |
+
+**[查看 2.0 开发版更新说明](CHANGELOG.md)** · [插件安装与故障排查](packaging/maintenance.md) · [实机验收与限制](native/README.md#当前进度与验收)
 
 ### 能做什么 / What it can do
 
@@ -32,7 +42,7 @@
 
 ### 能力边界 / Capability boundary
 
-| 能力 | 只需 MCP 与 Python | 需要 CAXA CAD 2027 + 官方 CRX |
+| 能力 | 可不启动图板 | 需要 CAXA CAD 2027 + 配套 CRX |
 | --- | --- | --- |
 | DXF 生成、读取、几何检查与部分修改 | ✅ | — |
 | EXB 离线定位、读圆、读文字、读部分标题栏/BOM 缓存 | ✅ | — |
@@ -40,9 +50,7 @@
 | EXB 版本转换、原生批量打印 PDF | — | ✅ |
 | PDF 回读、图纸对比、交付报告与 Excel 导出 | ✅ | 可选 |
 
-> 原生 EXB 写入不是直接修改二进制文件，而是由 CAXA 官方 CRX 在独立数据库/工作副本中执行并通过 MCP 读回核验。第一次接入时请先调用 `caxa_status`，确认 `plugin_connected=true`、`state=ready`。
-
-> **当前开发源码**：MCP `2.0.0.dev0` / CRX `1.6`，仍为 `64` 个工具。项目目录、装配树、材料与重量汇总、分类交付等新功能尚未打包。下文 Windows 候选包仍是 `1.7.0.dev0`，其打印实测不能替代新版验收。详见[验收记录](native/README.md#当前进度与验收)。
+> **无需 Agent 不等于无需图板。** 离线解析只覆盖可读取的内容。原生写入通过本项目基于 CAXA 官方 CRX 接口开发的插件完成，不直接改写 EXB 二进制。`caxa_status` 只查询状态，不启动图板。配置自动加载后，在桌面版选择“插件维护 → 启动并验证样图”，或在完整运行目录执行 `.\manage-crx.cmd verify`。
 
 ## Windows 单机版：CAXA 工程图纸助手
 
@@ -61,7 +69,19 @@
 - 单机版默认智能读取；MCP 保持现有显式模式，支持的读图接口传 `source="auto"` 才启用智能回退。需要严格不启动图板时用 `source="offline"`。自动回退不会把无法验证的原生结果算成成功。
 - 批量标题栏和整套改号传 `resume=true`，预览、确认均使用同样参数。中断后保留输出目录旁的 `.caxa-exb-*`，原参数重新预览，再按确认流程续作。仅复用已核验的副本；未决请求不得更换目录绕过检查。`receipt_required` 表示无法确认原回执，不能重发。此断点不等同于 PDF 打印断点。
 
-源码开发：在 Windows x64 项目根目录，用 Python 3.14 在 `build/desktop-env` 建立虚拟环境，安装 `requirements-desktop.txt` 后执行 `run-desktop.cmd`。构建独立目录需已有 `build/native-2027-candidate/CaxaNativeControl.crx`、官方 Python 3.14.11 x64 嵌入包、uv 和 PowerShell 7。构建依赖与日常使用分开：
+## 从源码运行桌面版
+
+GitHub 的 **Code → Download ZIP** 是源码，不含可直接运行的 EXE、Python 环境或编译好的插件。在 Windows x64 项目根目录使用 PowerShell 7 和 uv：
+
+```powershell
+uv venv --python 3.14 build/desktop-env
+uv pip install --python .\build\desktop-env\Scripts\python.exe -r requirements-desktop.txt
+.\run-desktop.cmd
+```
+
+首次体验可先选“快速读取”，再打开含有 EXB 副本的目录。原生操作还需要已授权的中文 CAXA 电子图板 2027 x64 及配套插件，参见[原生构建脚本](native/build.ps1)和[插件维护说明](packaging/maintenance.md)。
+
+构建独立运行目录另需已有 `build/native-2027-candidate/CaxaNativeControl.crx` 和官方 Python 3.14.11 x64 嵌入包：
 
 ```powershell
 ./packaging/build-desktop.ps1 -Destination build/desktop-local -PythonArchive build/python-3.14.11-embed-amd64.zip
